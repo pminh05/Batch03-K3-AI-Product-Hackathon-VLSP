@@ -4,13 +4,41 @@ create table if not exists public.documents (
   id uuid primary key default gen_random_uuid(),
   file_name text not null,
   file_hash text unique,
+  mime_type text,
   file_size_bytes bigint not null default 0 check (file_size_bytes >= 0),
   page_count integer not null default 0 check (page_count >= 0),
+  parser_name text,
+  parser_version text,
+  parse_error text,
+  parsed_at timestamptz,
   status text not null default 'processing'
     check (status in ('processing', 'pending_review', 'published', 'failed')),
   uploaded_by text,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
+);
+
+-- Migration an toàn cho bảng documents đã tồn tại.
+alter table public.documents add column if not exists mime_type text;
+alter table public.documents add column if not exists parser_name text;
+alter table public.documents add column if not exists parser_version text;
+alter table public.documents add column if not exists parse_error text;
+alter table public.documents add column if not exists parsed_at timestamptz;
+
+create table if not exists public.raw_document_chunks (
+  id uuid primary key default gen_random_uuid(),
+  document_id uuid not null references public.documents(id) on delete cascade,
+  page_number integer not null check (page_number > 0),
+  chunk_index integer not null default 0 check (chunk_index >= 0),
+  markdown text not null,
+  char_count integer not null default 0 check (char_count >= 0),
+  metadata jsonb not null default '{}'::jsonb,
+  parser_name text not null default 'pymupdf4llm',
+  created_at timestamptz not null default now(),
+  search_vector tsvector generated always as (
+    to_tsvector('simple', coalesce(markdown, ''))
+  ) stored,
+  unique (document_id, page_number, chunk_index)
 );
 
 create table if not exists public.content_drafts (
@@ -79,6 +107,12 @@ create unique index if not exists idx_documents_file_hash_unique
 
 create index if not exists idx_content_drafts_document
   on public.content_drafts(document_id, version desc);
+
+create index if not exists idx_raw_document_chunks_document
+  on public.raw_document_chunks(document_id, page_number, chunk_index);
+
+create index if not exists idx_raw_document_chunks_search
+  on public.raw_document_chunks using gin(search_vector);
 
 create index if not exists idx_knowledge_chunks_document
   on public.knowledge_chunks(document_id);

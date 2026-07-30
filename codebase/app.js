@@ -6,6 +6,8 @@ const state = {
   draftId: null,
   aiDraft: null,
   pageCount: 0,
+  parser: null,
+  parseStats: null,
   backendAvailable: null
 };
 
@@ -38,9 +40,9 @@ const starterMessage = `
   <div class="message-row assistant-row">
     <div class="tiny-avatar">✦</div>
     <div class="message assistant-message">
-      <p>Chào Minh Anh! 👋 Mình đã đọc xong tài liệu <strong>Product Thinking — Day 02</strong>.</p>
-      <p>Bạn muốn ôn nhanh phần nào trước buổi học hôm nay?</p>
-      <div class="source-chip">📚 Nguồn: 64 trang bài giảng</div>
+      <p>Chào Minh Anh! 👋 Mình chỉ trả lời từ nội dung đã được giảng viên duyệt trong kho kiến thức.</p>
+      <p>Bạn muốn tìm hiểu chủ đề nào?</p>
+      <div class="source-chip">📚 Nguồn: Supabase · Nội dung đã duyệt</div>
     </div>
   </div>
 `;
@@ -97,6 +99,8 @@ async function createStoredDraft() {
     state.draftId = payload.draftId;
     state.aiDraft = payload.draft;
     state.pageCount = payload.pageCount;
+    state.parser = payload.parser || null;
+    state.parseStats = payload.parseStats || null;
     renderAiDraft(payload);
     return payload.draft;
   }
@@ -134,65 +138,6 @@ function renderAiDraft(payload) {
       ? citations.map((number) => `Slide ${number}`).join(" · ")
       : "Chưa có trích dẫn hợp lệ";
 }
-
-const answers = [
-  {
-    match: /tóm tắt|ý quan trọng|trọng tâm/i,
-    hard: false,
-    answer: `
-      <p><strong>5 ý trọng tâm của buổi trước:</strong></p>
-      <p>1. Bắt đầu từ pain thật, không bắt đầu từ công nghệ.<br>
-      2. Viết JTBD theo cấu trúc <em>động từ + đối tượng + bối cảnh</em>.<br>
-      3. Chọn mức tự động hoá theo chi phí khi AI sai.<br>
-      4. Định nghĩa “tốt” thành tiêu chí đo được.<br>
-      5. Luôn kiểm thử cả happy path và failure case.</p>
-    `,
-    source: "T01-049 → T01-078 · T03-078 → T03-091"
-  },
-  {
-    match: /jtbd|job to be done/i,
-    hard: false,
-    answer: `
-      <p><strong>JTBD</strong> là công việc mà người dùng thực sự muốn hoàn thành, độc lập với công cụ.</p>
-      <p>Ví dụ: học viên không “muốn dùng AI tutor”; họ muốn <em>tìm lại đúng đoạn giảng viên giải thích một khái niệm mà không phải tua cả buổi học</em>.</p>
-    `,
-    source: "Slide 18–24 · T01-071 → T01-078"
-  },
-  {
-    match: /augment|conditional|automate|tự động/i,
-    hard: true,
-    answer: `
-      <p><strong>Ba mức tự động hoá khác nhau ở quyền quyết định:</strong></p>
-      <p>• <strong>Augment:</strong> AI gợi ý, người dùng duyệt — hợp khi sai rất đắt.<br>
-      • <strong>Conditional:</strong> AI tự làm khi đủ căn cứ, chuyển người khi mơ hồ.<br>
-      • <strong>Automate:</strong> AI tự làm toàn bộ — chỉ hợp khi lỗi dễ phát hiện và sửa rẻ.</p>
-      <p>Với tutor có trích dẫn, <strong>Conditional</strong> là lựa chọn an toàn hơn.</p>
-    `,
-    source: "Slide 41–48 · T02-019 → T02-032"
-  },
-  {
-    match: /quiz|câu hỏi kiểm tra/i,
-    hard: true,
-    answer: `
-      <p><strong>Mini quiz 🧩</strong></p>
-      <p>Một AI tự gửi email cho học viên. Nếu gửi sai, hậu quả khó thu hồi. Bạn nên chọn Augment, Conditional hay Automate — và vì sao?</p>
-      <p><em>Gợi ý: hãy bắt đầu từ cost-of-error.</em></p>
-    `,
-    source: "Slide 45 · T03-088 → T03-091"
-  },
-  {
-    match: /chuẩn bị|buổi tiếp|bài mới|học tiếp/i,
-    hard: true,
-    answer: `
-      <p>Để chuẩn bị cho buổi tiếp theo, bạn nên nắm chắc ba phần:</p>
-      <p>① Problem statement không chứa giải pháp.<br>
-      ② Bốn lớp failure: nguồn sự thật, mơ hồ, ngoài phạm vi và lỗi domain.<br>
-      ③ Cách tạo golden set có cả case thường lẫn case hiểm.</p>
-      <p>Mình khuyên ôn lại phần <strong>Automation</strong> trước — đây là mắt xích nối cả ba nội dung.</p>
-    `,
-    source: "Lộ trình Day 02 · Slide 58–64"
-  }
-];
 
 function switchView(viewName) {
   roleButtons.forEach((button) => {
@@ -275,8 +220,8 @@ async function runPipeline() {
   pipelineLines.forEach((line) => line.classList.remove("done"));
 
   const notes = [
-    "Đang đọc 64 trang và nhận diện tiêu đề, bảng biểu, ghi chú...",
-    "LLM đang nhóm nội dung thành 6 chủ đề và tạo 28 đoạn kiến thức nháp..."
+    "PyMuPDF4LLM đang parse từng trang, giữ Markdown và metadata trích dẫn...",
+    "LLM đang đọc nội dung đã parse để tạo bản nháp có citation..."
   ];
 
   for (let index = 0; index < 2; index += 1) {
@@ -292,7 +237,14 @@ async function runPipeline() {
   try {
     const draft = await createStoredDraft();
     draftVersion.textContent = `Bản nháp #${draft.version}`;
-    persistenceMessage = "Bản nháp đã lưu ở Supabase với trạng thái chờ giảng viên duyệt.";
+    const parserLabel = state.parser?.name === "pymupdf4llm"
+      ? `PyMuPDF4LLM đã parse ${state.pageCount} trang`
+      : `Đã parse ${state.pageCount} trang`;
+    const chunkLabel = state.parseStats?.chunkCount
+      ? ` thành ${state.parseStats.chunkCount} chunks`
+      : "";
+    persistenceMessage =
+      `${parserLabel}${chunkLabel}; bản nháp đã lưu ở Supabase với trạng thái chờ duyệt.`;
   } catch (error) {
     state.backendAvailable = false;
     console.error("Không thể xử lý slide:", error);
@@ -315,25 +267,12 @@ async function runPipeline() {
 
 processButton.addEventListener("click", runPipeline);
 
-const regeneratedDrafts = [
-  {
-    title: "Jobs To Be Done — Góc nhìn người học",
-    summary: `JTBD mô tả kết quả mà người dùng muốn đạt được, không phải tên tính năng hay công nghệ.
-
-Với học viên, một job phù hợp là: “Nắm lại đúng kiến thức trọng tâm của buổi trước trong vài phút để theo kịp bài mới.” Cách viết nên gồm động từ, đối tượng và bối cảnh.`
-  },
-  {
-    title: "Jobs To Be Done (JTBD)",
-    summary: `Jobs To Be Done giúp đội sản phẩm chuyển trọng tâm từ “xây tính năng gì” sang “người dùng đang cố hoàn thành việc gì”.
-
-Một job tốt phải độc lập với giải pháp, đủ cụ thể để quan sát và được viết theo cấu trúc: động từ + đối tượng + bối cảnh.`
-  }
-];
-
-let regenerationCount = 0;
-
 regenerateButton.addEventListener("click", async () => {
   if (state.processing) return;
+  if (!state.documentId) {
+    processingNote.textContent = "Hãy upload và xử lý tài liệu trước khi tạo lại.";
+    return;
+  }
   state.processing = true;
   regenerateButton.disabled = true;
   approveButton.disabled = true;
@@ -342,30 +281,32 @@ regenerateButton.addEventListener("click", async () => {
     <span>🪄</span>
     <p><strong>Đang tạo một phương án khác</strong><small>Bản hiện tại chưa được lưu vào database.</small></p>
   `;
-  await wait(1100);
-  const draft = regeneratedDrafts[regenerationCount % regeneratedDrafts.length];
-  regenerationCount += 1;
-  topicTitle.value = draft.title;
-  topicSummary.value = draft.summary;
-  let persistedVersion = regenerationCount + 1;
-  if (state.backendAvailable && state.documentId) {
-    try {
-      const storedDraft = await createStoredDraft();
-      persistedVersion = storedDraft.version;
-    } catch (error) {
-      state.backendAvailable = false;
-      console.warn("Không thể lưu bản nháp tạo lại:", error);
-    }
+  try {
+    const payload = await apiRequest(
+      `/api/documents/${state.documentId}/regenerate`,
+      { method: "POST", body: JSON.stringify({}) }
+    );
+    state.draftId = payload.draftId;
+    state.aiDraft = payload.draft;
+    state.pageCount = payload.pageCount || state.pageCount;
+    renderAiDraft(payload);
+    draftVersion.textContent = `Bản nháp #${payload.draft.version}`;
+    reviewStatus.innerHTML = `
+      <span>👀</span>
+      <p><strong>Đã tạo bản nháp mới — vui lòng kiểm tra lại</strong><small>Mọi chỉnh sửa trực tiếp của giảng viên sẽ được giữ khi phê duyệt.</small></p>
+    `;
+  } catch (error) {
+    console.error("Không thể tạo lại nội dung bằng LLM:", error);
+    reviewStatus.innerHTML = `
+      <span>⚠️</span>
+      <p><strong>Không thể tạo lại nội dung</strong><small>${escapeHtml(error.message)}</small></p>
+    `;
+  } finally {
+    regenerateButton.innerHTML = "<span>↻</span> Tạo lại bằng LLM";
+    regenerateButton.disabled = false;
+    approveButton.disabled = false;
+    state.processing = false;
   }
-  draftVersion.textContent = `Bản nháp #${persistedVersion}`;
-  regenerateButton.innerHTML = "<span>↻</span> Tạo lại bằng LLM";
-  regenerateButton.disabled = false;
-  approveButton.disabled = false;
-  reviewStatus.innerHTML = `
-    <span>👀</span>
-    <p><strong>Đã tạo bản nháp mới — vui lòng kiểm tra lại</strong><small>Mọi chỉnh sửa trực tiếp của giảng viên sẽ được giữ khi phê duyệt.</small></p>
-  `;
-  state.processing = false;
 });
 
 approveButton.addEventListener("click", async () => {
@@ -470,70 +411,52 @@ function addThinking() {
   return row;
 }
 
-function addTrace(isHard) {
+function addTrace(chatResponse) {
+  const sourceCount = chatResponse.sources?.length || 0;
+  const usesLlm = chatResponse.mode === "database+llm";
   const trace = document.createElement("div");
   trace.className = "retrieval-trace";
   trace.innerHTML = `
-    <strong>${isHard ? "🧠 Câu hỏi cần suy luận thêm" : "🔎 Đang tìm trong kho kiến thức"}</strong>
+    <strong>${usesLlm ? "🧠 Tổng hợp từ dữ liệu đã duyệt" : "🔎 Truy xuất kho kiến thức"}</strong>
     <div class="trace-steps">
-      <span>Database</span><b>→</b><span>3 đoạn liên quan</span>
-      ${isHard ? "<b>→</b><span>LLM tổng hợp lần 2</span>" : ""}
+      <span>Supabase</span><b>→</b><span>${sourceCount} nguồn phù hợp</span>
+      ${usesLlm ? "<b>→</b><span>Gemini tổng hợp có ràng buộc nguồn</span>" : ""}
       <b>→</b><span>Câu trả lời có nguồn</span>
     </div>
   `;
   chatMessages.appendChild(trace);
 }
 
-function addAssistantMessage(answer) {
+function addAssistantMessage(chatResponse) {
+  const sourceHtml = (chatResponse.sources || []).length
+    ? chatResponse.sources.map((source) => {
+        const pages = source.pages?.length
+          ? ` · Slide ${source.pages.join(", ")}`
+          : "";
+        return `<div class="source-chip">📎 ${escapeHtml(source.fileName)} · ${escapeHtml(source.title)}${escapeHtml(pages)}</div>`;
+      }).join("")
+    : `<div class="source-chip">📎 Không có nguồn phù hợp trong kho kiến thức đã duyệt</div>`;
+  const warningHtml = chatResponse.warning
+    ? `<p><small>⚠️ ${escapeHtml(chatResponse.warning)}</small></p>`
+    : "";
   const row = document.createElement("div");
   row.className = "message-row assistant-row";
   row.innerHTML = `
     <div class="tiny-avatar">✦</div>
     <div class="message assistant-message">
-      ${answer.answer}
-      <div class="source-chip">📎 Nguồn: ${answer.source}</div>
+      <p>${escapeHtml(chatResponse.answer).replaceAll("\n", "<br>")}</p>
+      ${warningHtml}
+      ${sourceHtml}
     </div>
   `;
   chatMessages.appendChild(row);
 }
 
-function findAnswer(question, databaseSearch) {
-  if (databaseSearch?.results?.length) {
-    const result = databaseSearch.results[0];
-    const citation = result.citation || {};
-    const pageLabel = citation.pageStart
-      ? `Slide ${citation.pageStart}${citation.pageEnd ? `–${citation.pageEnd}` : ""}`
-      : "Kho kiến thức đã duyệt";
-    return {
-      hard: databaseSearch.needsLlmSynthesis,
-      fromDatabase: true,
-      answer: `<p>${escapeHtml(result.content).replaceAll("\n", "<br>")}</p>`,
-      source: `${pageLabel} · Nội dung đã được giảng viên duyệt`
-    };
-  }
-
-  return answers.find((item) => item.match.test(question)) || {
-    hard: true,
-    answer: `
-      <p>Mình chưa tìm thấy đoạn nào đủ chắc để trả lời trực tiếp câu hỏi này.</p>
-      <p>Bạn có thể hỏi cụ thể hơn theo một chủ đề trong tài liệu, ví dụ <strong>JTBD</strong>, <strong>automation</strong> hoặc <strong>evaluation</strong>. Mình sẽ không đoán khi thiếu căn cứ. 🌱</p>
-    `,
-    source: "Không có nguồn phù hợp trong tài liệu"
-  };
-}
-
-async function searchKnowledge(question) {
-  if (state.backendAvailable === false) return null;
-  try {
-    return await apiRequest("/api/knowledge/search", {
-      method: "POST",
-      body: JSON.stringify({ question, limit: 3 })
-    });
-  } catch (error) {
-    state.backendAvailable = false;
-    console.warn("Không thể tìm trên Supabase, dùng phản hồi demo:", error);
-    return null;
-  }
+async function requestChatAnswer(question) {
+  return apiRequest("/api/chat", {
+    method: "POST",
+    body: JSON.stringify({ question })
+  });
 }
 
 async function askQuestion(question) {
@@ -546,16 +469,25 @@ async function askQuestion(question) {
   chatMessages.scrollTop = chatMessages.scrollHeight;
 
   const thinking = addThinking();
-  await wait(650);
-  thinking.remove();
-
-  const databaseSearch = await searchKnowledge(cleanQuestion);
-  const answer = findAnswer(cleanQuestion, databaseSearch);
-  addTrace(answer.hard);
-  chatMessages.scrollTop = chatMessages.scrollHeight;
-  await wait(answer.hard ? 900 : 550);
-  addAssistantMessage(answer);
-  chatMessages.scrollTop = chatMessages.scrollHeight;
+  try {
+    const chatResponse = await requestChatAnswer(cleanQuestion);
+    thinking.remove();
+    addTrace(chatResponse);
+    addAssistantMessage(chatResponse);
+  } catch (error) {
+    thinking.remove();
+    console.error("Không thể lấy phản hồi chatbot:", error);
+    addAssistantMessage({
+      answer:
+        `Không thể kết nối tới kho kiến thức: ${error.message}. ` +
+        "Vui lòng kiểm tra Node server và kết nối Supabase.",
+      grounded: false,
+      mode: "error",
+      sources: []
+    });
+  } finally {
+    chatMessages.scrollTop = chatMessages.scrollHeight;
+  }
 }
 
 chatForm.addEventListener("submit", (event) => {
