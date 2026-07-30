@@ -1,406 +1,344 @@
 const state = {
-  selectedFile: null,
-  processing: false,
-  knowledgeReady: false
+  file: null,
+  documentId: null,
+  draft: null,
+  busy: false,
+  approved: false,
 };
 
-const roleButtons = document.querySelectorAll(".role-button");
-const views = document.querySelectorAll(".view");
-const fileInput = document.querySelector("#file-input");
-const dropzone = document.querySelector("#dropzone");
-const selectedFile = document.querySelector("#selected-file");
-const fileName = document.querySelector("#file-name");
-const fileMeta = document.querySelector("#file-meta");
-const processButton = document.querySelector("#process-button");
-const pipelineSteps = [...document.querySelectorAll(".pipeline-step")];
-const pipelineLines = [...document.querySelectorAll(".pipeline-line")];
-const processingNote = document.querySelector("#processing-note p");
-const reviewCard = document.querySelector("#review-card");
-const regenerateButton = document.querySelector("#regenerate-button");
-const approveButton = document.querySelector("#approve-button");
-const reviewStatus = document.querySelector("#review-status");
-const topicTitle = document.querySelector("#topic-title");
-const topicSummary = document.querySelector("#topic-summary");
-const draftVersion = document.querySelector("#draft-version");
-const knowledgeCard = document.querySelector("#knowledge-card");
-const toast = document.querySelector("#toast");
-const chatMessages = document.querySelector("#chat-messages");
-const chatForm = document.querySelector("#chat-form");
-const chatInput = document.querySelector("#chat-input");
-const clearChatButton = document.querySelector("#clear-chat");
+const $ = (selector) => document.querySelector(selector);
+const $$ = (selector) => [...document.querySelectorAll(selector)];
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-const starterMessage = `
-  <div class="message-row assistant-row">
-    <div class="tiny-avatar">✦</div>
-    <div class="message assistant-message">
-      <p>Chào Minh Anh! 👋 Mình đã đọc xong tài liệu <strong>Product Thinking — Day 02</strong>.</p>
-      <p>Bạn muốn ôn nhanh phần nào trước buổi học hôm nay?</p>
-      <div class="source-chip">📚 Nguồn: 64 trang bài giảng</div>
-    </div>
-  </div>
-`;
+const fileInput = $("#file-input");
+const dropzone = $("#dropzone");
+const processButton = $("#process-button");
+const reviewCard = $("#review-card");
+const topicTitle = $("#topic-title");
+const topicSummary = $("#topic-summary");
+const regenerateButton = $("#regenerate-button");
+const approveButton = $("#approve-button");
+const reviewStatus = $("#review-status");
+const processingNote = $("#processing-note p");
+const chatMessages = $("#chat-messages");
+const chatForm = $("#chat-form");
+const chatInput = $("#chat-input");
 
-const answers = [
-  {
-    match: /tóm tắt|ý quan trọng|trọng tâm/i,
-    hard: false,
-    answer: `
-      <p><strong>5 ý trọng tâm của buổi trước:</strong></p>
-      <p>1. Bắt đầu từ pain thật, không bắt đầu từ công nghệ.<br>
-      2. Viết JTBD theo cấu trúc <em>động từ + đối tượng + bối cảnh</em>.<br>
-      3. Chọn mức tự động hoá theo chi phí khi AI sai.<br>
-      4. Định nghĩa “tốt” thành tiêu chí đo được.<br>
-      5. Luôn kiểm thử cả happy path và failure case.</p>
-    `,
-    source: "T01-049 → T01-078 · T03-078 → T03-091"
-  },
-  {
-    match: /jtbd|job to be done/i,
-    hard: false,
-    answer: `
-      <p><strong>JTBD</strong> là công việc mà người dùng thực sự muốn hoàn thành, độc lập với công cụ.</p>
-      <p>Ví dụ: học viên không “muốn dùng AI tutor”; họ muốn <em>tìm lại đúng đoạn giảng viên giải thích một khái niệm mà không phải tua cả buổi học</em>.</p>
-    `,
-    source: "Slide 18–24 · T01-071 → T01-078"
-  },
-  {
-    match: /augment|conditional|automate|tự động/i,
-    hard: true,
-    answer: `
-      <p><strong>Ba mức tự động hoá khác nhau ở quyền quyết định:</strong></p>
-      <p>• <strong>Augment:</strong> AI gợi ý, người dùng duyệt — hợp khi sai rất đắt.<br>
-      • <strong>Conditional:</strong> AI tự làm khi đủ căn cứ, chuyển người khi mơ hồ.<br>
-      • <strong>Automate:</strong> AI tự làm toàn bộ — chỉ hợp khi lỗi dễ phát hiện và sửa rẻ.</p>
-      <p>Với tutor có trích dẫn, <strong>Conditional</strong> là lựa chọn an toàn hơn.</p>
-    `,
-    source: "Slide 41–48 · T02-019 → T02-032"
-  },
-  {
-    match: /quiz|câu hỏi kiểm tra/i,
-    hard: true,
-    answer: `
-      <p><strong>Mini quiz 🧩</strong></p>
-      <p>Một AI tự gửi email cho học viên. Nếu gửi sai, hậu quả khó thu hồi. Bạn nên chọn Augment, Conditional hay Automate — và vì sao?</p>
-      <p><em>Gợi ý: hãy bắt đầu từ cost-of-error.</em></p>
-    `,
-    source: "Slide 45 · T03-088 → T03-091"
-  },
-  {
-    match: /chuẩn bị|buổi tiếp|bài mới|học tiếp/i,
-    hard: true,
-    answer: `
-      <p>Để chuẩn bị cho buổi tiếp theo, bạn nên nắm chắc ba phần:</p>
-      <p>① Problem statement không chứa giải pháp.<br>
-      ② Bốn lớp failure: nguồn sự thật, mơ hồ, ngoài phạm vi và lỗi domain.<br>
-      ③ Cách tạo golden set có cả case thường lẫn case hiểm.</p>
-      <p>Mình khuyên ôn lại phần <strong>Automation</strong> trước — đây là mắt xích nối cả ba nội dung.</p>
-    `,
-    source: "Lộ trình Day 02 · Slide 58–64"
+function switchView(name) {
+  $$(".role-button").forEach((button) =>
+    button.classList.toggle("active", button.dataset.view === name)
+  );
+  $$(".view").forEach((view) =>
+    view.classList.toggle("active", view.id === `${name}-view`)
+  );
+}
+
+$$(".role-button").forEach((button) =>
+  button.addEventListener("click", () => switchView(button.dataset.view))
+);
+$$("[data-view-jump]").forEach((button) =>
+  button.addEventListener("click", () => switchView(button.dataset.viewJump))
+);
+
+function setStatus(title, detail, icon = "💡") {
+  reviewStatus.innerHTML = "";
+  const symbol = document.createElement("span");
+  symbol.textContent = icon;
+  const copy = document.createElement("p");
+  const strong = document.createElement("strong");
+  const small = document.createElement("small");
+  strong.textContent = title;
+  small.textContent = detail;
+  copy.append(strong, small);
+  reviewStatus.append(symbol, copy);
+}
+
+function errorMessage(error) {
+  return error?.message || "Có lỗi xảy ra. Vui lòng thử lại.";
+}
+
+async function api(path, options = {}) {
+  const response = await fetch(path, options);
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(payload.detail || "Máy chủ không phản hồi.");
+  return payload;
+}
+
+function selectFile(file) {
+  if (!file) return;
+  const suffix = file.name.split(".").pop().toLowerCase();
+  if (!["pdf", "pptx"].includes(suffix)) {
+    processingNote.textContent = "Chỉ hỗ trợ tệp PDF hoặc PPTX.";
+    return;
   }
-];
-
-function switchView(viewName) {
-  roleButtons.forEach((button) => {
-    button.classList.toggle("active", button.dataset.view === viewName);
-  });
-  views.forEach((view) => {
-    view.classList.toggle("active", view.id === `${viewName}-view`);
-  });
-  window.scrollTo({ top: 0, behavior: "smooth" });
+  if (file.size > 50 * 1024 * 1024) {
+    processingNote.textContent = "Tệp vượt quá giới hạn 50 MB.";
+    return;
+  }
+  state.file = file;
+  $("#file-name").textContent = file.name;
+  $("#file-meta").textContent = `${(file.size / 1024 / 1024).toFixed(1)} MB`;
+  $("#selected-file").classList.remove("hidden");
+  processingNote.textContent = "Tệp hợp lệ. Sẵn sàng đọc nội dung từng slide.";
 }
 
-roleButtons.forEach((button) => {
-  button.addEventListener("click", () => switchView(button.dataset.view));
-});
-
-document.querySelectorAll("[data-view-jump]").forEach((button) => {
-  button.addEventListener("click", () => switchView(button.dataset.viewJump));
-});
-
-function setSelectedFile(file) {
-  state.selectedFile = file || {
-    name: "Day 02 — Product Thinking.pdf",
-    size: 8.2 * 1024 * 1024
-  };
-  fileName.textContent = state.selectedFile.name;
-  const size = state.selectedFile.size
-    ? `${(state.selectedFile.size / 1024 / 1024).toFixed(1)} MB`
-    : "8.2 MB";
-  fileMeta.textContent = `64 trang · ${size}`;
-  selectedFile.classList.remove("hidden");
-}
-
-fileInput.addEventListener("change", (event) => {
-  if (event.target.files[0]) setSelectedFile(event.target.files[0]);
-});
-
-["dragenter", "dragover"].forEach((eventName) => {
-  dropzone.addEventListener(eventName, (event) => {
+fileInput.addEventListener("change", (event) => selectFile(event.target.files[0]));
+["dragenter", "dragover"].forEach((name) =>
+  dropzone.addEventListener(name, (event) => {
     event.preventDefault();
     dropzone.classList.add("dragging");
-  });
-});
-
-["dragleave", "drop"].forEach((eventName) => {
-  dropzone.addEventListener(eventName, (event) => {
+  })
+);
+["dragleave", "drop"].forEach((name) =>
+  dropzone.addEventListener(name, (event) => {
     event.preventDefault();
     dropzone.classList.remove("dragging");
+  })
+);
+dropzone.addEventListener("drop", (event) =>
+  selectFile(event.dataTransfer.files[0])
+);
+
+function updatePipeline(doneCount, activeIndex = -1) {
+  const steps = $$(".pipeline-step");
+  const lines = $$(".pipeline-line");
+  steps.forEach((step, index) => {
+    step.classList.toggle("done", index < doneCount);
+    step.classList.toggle("active", index === activeIndex);
   });
-});
-
-dropzone.addEventListener("drop", (event) => {
-  if (event.dataTransfer.files[0]) setSelectedFile(event.dataTransfer.files[0]);
-});
-
-const wait = (duration) => new Promise((resolve) => setTimeout(resolve, duration));
-
-async function runPipeline() {
-  if (state.processing) return;
-  if (!state.selectedFile) setSelectedFile(null);
-
-  state.processing = true;
-  processButton.disabled = true;
-  processButton.innerHTML = "<span>✦</span> Đang xử lý tài liệu...";
-  knowledgeCard.classList.add("hidden");
-  reviewCard.classList.add("hidden");
-  state.knowledgeReady = false;
-  approveButton.disabled = false;
-  regenerateButton.disabled = false;
-  approveButton.innerHTML = "<span>✓</span> Duyệt & lưu vào database";
-  regenerateButton.innerHTML = "<span>↻</span> Tạo lại bằng LLM";
-  reviewStatus.innerHTML = `
-    <span>💡</span>
-    <p><strong>Giảng viên là người quyết định cuối cùng</strong><small>Nội dung chỉ xuất hiện với học viên sau khi được duyệt.</small></p>
-  `;
-  pipelineSteps.forEach((step) => step.classList.remove("active", "done"));
-  pipelineLines.forEach((line) => line.classList.remove("done"));
-
-  const notes = [
-    "Đang đọc 64 trang và nhận diện tiêu đề, bảng biểu, ghi chú...",
-    "LLM đang nhóm nội dung thành 6 chủ đề và tạo 28 đoạn kiến thức nháp..."
-  ];
-
-  for (let index = 0; index < 2; index += 1) {
-    pipelineSteps[index].classList.add("active");
-    processingNote.textContent = notes[index];
-    await wait(950);
-    pipelineSteps[index].classList.remove("active");
-    pipelineSteps[index].classList.add("done");
-    if (pipelineLines[index]) pipelineLines[index].classList.add("done");
-  }
-
-  state.processing = false;
-  processButton.disabled = false;
-  processButton.innerHTML = "<span>✓</span> Đã tạo bản nháp";
-  pipelineSteps[2].classList.add("active");
-  processingNote.textContent = "Bản nháp đã tạo xong. Đang chờ giảng viên kiểm tra trước khi lưu database.";
-  reviewCard.classList.remove("hidden");
-  reviewCard.scrollIntoView({ behavior: "smooth", block: "start" });
+  lines.forEach((line, index) =>
+    line.classList.toggle("done", index < doneCount - 1)
+  );
 }
 
-processButton.addEventListener("click", runPipeline);
-
-const regeneratedDrafts = [
-  {
-    title: "Jobs To Be Done — Góc nhìn người học",
-    summary: `JTBD mô tả kết quả mà người dùng muốn đạt được, không phải tên tính năng hay công nghệ.
-
-Với học viên, một job phù hợp là: “Nắm lại đúng kiến thức trọng tâm của buổi trước trong vài phút để theo kịp bài mới.” Cách viết nên gồm động từ, đối tượng và bối cảnh.`
-  },
-  {
-    title: "Jobs To Be Done (JTBD)",
-    summary: `Jobs To Be Done giúp đội sản phẩm chuyển trọng tâm từ “xây tính năng gì” sang “người dùng đang cố hoàn thành việc gì”.
-
-Một job tốt phải độc lập với giải pháp, đủ cụ thể để quan sát và được viết theo cấu trúc: động từ + đối tượng + bối cảnh.`
+function showDraft(payload) {
+  state.documentId = payload.document_id || state.documentId;
+  if (state.documentId) {
+    localStorage.setItem("vlearn_document_id", state.documentId);
   }
-];
+  state.draft = payload.draft;
+  topicTitle.value = state.draft.title || "Tổng quan tài liệu";
+  topicSummary.value = state.draft.summary || "";
+  $("#draft-version").textContent = state.draft.ai_generated
+    ? "Bản nháp do AI tạo"
+    : "Bản trích xuất dự phòng";
 
-let regenerationCount = 0;
+  const citation = $(".citation-editor strong");
+  const citations = state.draft.citations || [];
+  citation.textContent = citations.length
+    ? citations.map((number) => `Slide ${number}`).join(" · ")
+    : "Chưa có trích dẫn";
 
-regenerateButton.addEventListener("click", async () => {
-  if (state.processing) return;
-  state.processing = true;
-  regenerateButton.disabled = true;
-  approveButton.disabled = true;
-  regenerateButton.innerHTML = "<span>✦</span> LLM đang tạo lại...";
-  reviewStatus.innerHTML = `
-    <span>🪄</span>
-    <p><strong>Đang tạo một phương án khác</strong><small>Bản hiện tại chưa được lưu vào database.</small></p>
-  `;
-  await wait(1100);
-  const draft = regeneratedDrafts[regenerationCount % regeneratedDrafts.length];
-  regenerationCount += 1;
-  topicTitle.value = draft.title;
-  topicSummary.value = draft.summary;
-  draftVersion.textContent = `Bản nháp #${regenerationCount + 1}`;
-  regenerateButton.innerHTML = "<span>↻</span> Tạo lại bằng LLM";
-  regenerateButton.disabled = false;
-  approveButton.disabled = false;
-  reviewStatus.innerHTML = `
-    <span>👀</span>
-    <p><strong>Đã tạo bản nháp mới — vui lòng kiểm tra lại</strong><small>Mọi chỉnh sửa trực tiếp của giảng viên sẽ được giữ khi phê duyệt.</small></p>
-  `;
-  state.processing = false;
-});
+  const confidence = Math.round((Number(state.draft.confidence) || 0) * 100);
+  $(".source-confidence strong").textContent = `${confidence}%`;
+  if (payload.filename) {
+    $(".document-toolbar strong").textContent = payload.filename;
+    $(".document-toolbar > span").textContent =
+      `Đã đọc ${payload.page_count} slide`;
+  }
+  if (payload.preview?.[0]?.content) {
+    $(".mock-slide p").textContent =
+      payload.preview[0].content.slice(0, 600) || "Slide không có văn bản.";
+    $(".mock-slide small").textContent = "Nguồn: Slide 1";
+  }
+  reviewCard.classList.remove("hidden");
+  setStatus(
+    "AI đã đọc xong và tạo bản hiểu đầu tiên",
+    "Hãy đối chiếu nội dung và trích dẫn trước khi phê duyệt.",
+    "👀"
+  );
+}
 
-approveButton.addEventListener("click", async () => {
-  if (state.processing) return;
-  const checks = [...document.querySelectorAll(".review-checks input")];
-  if (checks.some((check) => !check.checked)) {
-    reviewStatus.innerHTML = `
-      <span>⚠️</span>
-      <p><strong>Chưa thể phê duyệt</strong><small>Hãy xác nhận đủ ba tiêu chí kiểm duyệt trước khi lưu.</small></p>
-    `;
+async function processSlides() {
+  if (state.busy) return;
+  if (!state.file) {
+    processingNote.textContent = "Hãy chọn một tệp PDF hoặc PPTX trước.";
+    fileInput.click();
     return;
   }
 
-  state.processing = true;
-  approveButton.disabled = true;
-  regenerateButton.disabled = true;
-  approveButton.innerHTML = "<span>✦</span> Đang lưu database...";
-  pipelineSteps[2].classList.remove("active");
-  pipelineSteps[2].classList.add("done");
-  pipelineLines[2].classList.add("done");
-  pipelineSteps[3].classList.add("active");
-  processingNote.textContent = "Giảng viên đã duyệt. Đang tạo chỉ mục và lưu nội dung vào database...";
-  await wait(950);
-  pipelineSteps[3].classList.remove("active");
-  pipelineSteps[3].classList.add("done");
+  state.busy = true;
+  processButton.disabled = true;
+  processButton.textContent = "✦ Đang đọc slide thật...";
+  reviewCard.classList.add("hidden");
+  updatePipeline(0, 0);
+  processingNote.textContent =
+    "Đang trích xuất chữ, bảng và ghi chú theo đúng số slide...";
 
-  state.processing = false;
-  state.knowledgeReady = true;
-  processButton.innerHTML = "<span>✓</span> Đã tạo kho kiến thức";
-  processingNote.textContent = "Hoàn tất! Nội dung đã duyệt sẵn sàng để chatbot truy xuất.";
-  approveButton.innerHTML = "<span>✓</span> Đã duyệt & lưu database";
-  reviewStatus.innerHTML = `
-    <span>✅</span>
-    <p><strong>Nội dung đã được phát hành</strong><small>Học viên sẽ nhận đúng phiên bản giảng viên vừa phê duyệt.</small></p>
-  `;
-  knowledgeCard.classList.remove("hidden");
-  toast.classList.add("show");
-  setTimeout(() => toast.classList.remove("show"), 3800);
-  knowledgeCard.scrollIntoView({ behavior: "smooth", block: "center" });
+  const body = new FormData();
+  body.append("file", state.file);
+  try {
+    await wait(250);
+    updatePipeline(1, 1);
+    processingNote.textContent =
+      "Gemini đang phân tích toàn bộ ngữ cảnh và gắn trích dẫn...";
+    const payload = await api("/api/documents", { method: "POST", body });
+    showDraft(payload);
+    state.approved = Boolean(payload.approved);
+    if (state.approved) {
+      updatePipeline(4);
+      $("#knowledge-card").classList.remove("hidden");
+    } else {
+      updatePipeline(2, 2);
+    }
+    processButton.textContent = payload.deduplicated
+      ? "✓ Tài liệu đã có trong database"
+      : "✓ Đã đọc và hiểu slide";
+    processingNote.textContent = payload.deduplicated
+      ? `Không lưu lại: tài liệu này đã tồn tại (${payload.page_count} slide).`
+      : `Hoàn tất: đã đọc ${payload.page_count} slide. Nội dung đang chờ giảng viên duyệt.`;
+    reviewCard.scrollIntoView({ behavior: "smooth", block: "start" });
+  } catch (error) {
+    updatePipeline(0);
+    processButton.textContent = "✦ Đọc và tạo kho kiến thức";
+    processingNote.textContent = errorMessage(error);
+  } finally {
+    state.busy = false;
+    processButton.disabled = false;
+  }
+}
+
+processButton.addEventListener("click", processSlides);
+
+regenerateButton.addEventListener("click", async () => {
+  if (!state.documentId || state.busy) return;
+  state.busy = true;
+  regenerateButton.disabled = true;
+  setStatus("AI đang đọc lại tài liệu", "Đang tạo một cách diễn giải khác...", "🪄");
+  try {
+    const payload = await api(
+      `/api/documents/${state.documentId}/regenerate`,
+      { method: "POST" }
+    );
+    showDraft(payload);
+  } catch (error) {
+    setStatus("Không thể tạo lại", errorMessage(error), "⚠️");
+  } finally {
+    state.busy = false;
+    regenerateButton.disabled = false;
+  }
 });
 
-function addUserMessage(text) {
+approveButton.addEventListener("click", async () => {
+  if (!state.documentId || state.busy) return;
+  if ($$(".review-checks input").some((check) => !check.checked)) {
+    setStatus(
+      "Chưa thể phê duyệt",
+      "Hãy xác nhận đủ ba tiêu chí kiểm duyệt.",
+      "⚠️"
+    );
+    return;
+  }
+  state.busy = true;
+  approveButton.disabled = true;
+  try {
+    await api(`/api/documents/${state.documentId}/approve`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        title: topicTitle.value,
+        summary: topicSummary.value,
+        citations: state.draft.citations || [],
+      }),
+    });
+    state.approved = true;
+    localStorage.setItem("vlearn_document_approved", "true");
+    updatePipeline(4);
+    $("#knowledge-card").classList.remove("hidden");
+    setStatus(
+      "Nội dung đã được phê duyệt",
+      "Chatbot giờ chỉ trả lời dựa trên tài liệu này.",
+      "✅"
+    );
+  } catch (error) {
+    setStatus("Không thể phê duyệt", errorMessage(error), "⚠️");
+  } finally {
+    state.busy = false;
+    approveButton.disabled = false;
+  }
+});
+
+function addMessage(text, type, citations = []) {
   const row = document.createElement("div");
-  row.className = "message-row user-row";
+  row.className = `message-row ${type}-row`;
   const bubble = document.createElement("div");
-  bubble.className = "message user-message";
-  bubble.textContent = text;
+  bubble.className = `message ${type}-message`;
+  const paragraph = document.createElement("p");
+  paragraph.textContent = text;
+  bubble.appendChild(paragraph);
+  if (citations.length) {
+    const source = document.createElement("div");
+    source.className = "source-chip";
+    source.textContent =
+      "📎 Nguồn: " + citations.map((n) => `Slide ${n}`).join(", ");
+    bubble.appendChild(source);
+  }
   row.appendChild(bubble);
   chatMessages.appendChild(row);
+  chatMessages.scrollTop = chatMessages.scrollHeight;
 }
 
-function addThinking() {
-  const row = document.createElement("div");
-  row.className = "message-row assistant-row";
-  row.dataset.thinking = "true";
-  row.innerHTML = `
-    <div class="tiny-avatar">✦</div>
-    <div class="message assistant-message thinking">
-      <span></span><span></span><span></span>
-    </div>
-  `;
-  chatMessages.appendChild(row);
-  return row;
-}
-
-function addTrace(isHard) {
-  const trace = document.createElement("div");
-  trace.className = "retrieval-trace";
-  trace.innerHTML = `
-    <strong>${isHard ? "🧠 Câu hỏi cần suy luận thêm" : "🔎 Đang tìm trong kho kiến thức"}</strong>
-    <div class="trace-steps">
-      <span>Database</span><b>→</b><span>3 đoạn liên quan</span>
-      ${isHard ? "<b>→</b><span>LLM tổng hợp lần 2</span>" : ""}
-      <b>→</b><span>Câu trả lời có nguồn</span>
-    </div>
-  `;
-  chatMessages.appendChild(trace);
-}
-
-function addAssistantMessage(answer) {
-  const row = document.createElement("div");
-  row.className = "message-row assistant-row";
-  row.innerHTML = `
-    <div class="tiny-avatar">✦</div>
-    <div class="message assistant-message">
-      ${answer.answer}
-      <div class="source-chip">📎 Nguồn: ${answer.source}</div>
-    </div>
-  `;
-  chatMessages.appendChild(row);
-}
-
-function findAnswer(question) {
-  return answers.find((item) => item.match.test(question)) || {
-    hard: true,
-    answer: `
-      <p>Mình chưa tìm thấy đoạn nào đủ chắc để trả lời trực tiếp câu hỏi này.</p>
-      <p>Bạn có thể hỏi cụ thể hơn theo một chủ đề trong tài liệu, ví dụ <strong>JTBD</strong>, <strong>automation</strong> hoặc <strong>evaluation</strong>. Mình sẽ không đoán khi thiếu căn cứ. 🌱</p>
-    `,
-    source: "Không có nguồn phù hợp trong tài liệu"
-  };
-}
-
-async function askQuestion(question) {
-  const cleanQuestion = question.trim();
-  if (!cleanQuestion) return;
-
-  addUserMessage(cleanQuestion);
+async function ask(question) {
+  const clean = question.trim();
+  if (!clean) return;
+  addMessage(clean, "user");
   chatInput.value = "";
-  chatInput.style.height = "auto";
-  chatMessages.scrollTop = chatMessages.scrollHeight;
-
-  const thinking = addThinking();
-  await wait(650);
-  thinking.remove();
-
-  const answer = findAnswer(cleanQuestion);
-  addTrace(answer.hard);
-  chatMessages.scrollTop = chatMessages.scrollHeight;
-  await wait(answer.hard ? 900 : 550);
-  addAssistantMessage(answer);
-  chatMessages.scrollTop = chatMessages.scrollHeight;
+  if (!state.approved) {
+    addMessage("Giảng viên cần tải và phê duyệt tài liệu trước.", "assistant");
+    return;
+  }
+  try {
+    const result = await api("/api/ask", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ document_id: state.documentId, question: clean }),
+    });
+    addMessage(result.answer, "assistant", result.citations || []);
+  } catch (error) {
+    addMessage(errorMessage(error), "assistant");
+  }
 }
 
 chatForm.addEventListener("submit", (event) => {
   event.preventDefault();
-  askQuestion(chatInput.value);
+  ask(chatInput.value);
 });
-
-document.querySelectorAll("[data-question]").forEach((button) => {
+$$("[data-question]").forEach((button) =>
   button.addEventListener("click", () => {
     switchView("student");
-    setTimeout(() => askQuestion(button.dataset.question), 180);
-  });
+    ask(button.dataset.question);
+  })
+);
+$("#clear-chat").addEventListener("click", () => {
+  chatMessages.innerHTML = "";
+  addMessage("Bạn muốn ôn phần nào trong tài liệu?", "assistant");
 });
 
-chatInput.addEventListener("input", () => {
-  chatInput.style.height = "auto";
-  chatInput.style.height = `${Math.min(chatInput.scrollHeight, 120)}px`;
-});
+const params = new URLSearchParams(location.search);
+if (["teacher", "student"].includes(params.get("view"))) {
+  switchView(params.get("view"));
+}
 
-chatInput.addEventListener("keydown", (event) => {
-  if (event.key === "Enter" && !event.shiftKey) {
-    event.preventDefault();
-    chatForm.requestSubmit();
+async function restoreDocument() {
+  const documentId = localStorage.getItem("vlearn_document_id");
+  if (!documentId) return;
+  try {
+    const payload = await api(`/api/documents/${documentId}`);
+    showDraft(payload);
+    state.approved = Boolean(payload.approved);
+    if (state.approved) {
+      updatePipeline(4);
+      $("#knowledge-card").classList.remove("hidden");
+      setStatus(
+        "Đã kết nối kho kiến thức trong database",
+        "Bạn có thể chuyển sang Học viên và tiếp tục hỏi tài liệu đã lưu.",
+        "✅"
+      );
+    }
+  } catch {
+    localStorage.removeItem("vlearn_document_id");
+    localStorage.removeItem("vlearn_document_approved");
   }
-});
-
-clearChatButton.addEventListener("click", () => {
-  chatMessages.innerHTML = starterMessage;
-});
-
-const previewParams = new URLSearchParams(window.location.search);
-const requestedView = previewParams.get("view");
-if (requestedView === "teacher" || requestedView === "student") {
-  switchView(requestedView);
 }
 
-if (previewParams.get("stage") === "review") {
-  switchView("teacher");
-  setSelectedFile(null);
-  setTimeout(runPipeline, 150);
-}
+restoreDocument();

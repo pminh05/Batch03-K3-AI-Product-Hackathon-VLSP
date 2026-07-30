@@ -1,0 +1,106 @@
+{
+  "id": "b6ef640aec08459d8e0a69f51764dddc",
+  "filename": "1.1 Working with TensorFlow.pptx",
+  "slides": [
+    {
+      "slide_number": 1,
+      "content": "Working with TensorFlow"
+    },
+    {
+      "slide_number": 2,
+      "content": "Objectives\nUnderstand the basic of TensorFlow\nThe application of TensorFlow\nWorking with TensorFlow\n‹#›"
+    },
+    {
+      "slide_number": 3,
+      "content": "TensorFlow\nTensorFlow is an end-to-end open source platform for machine learning\nTensorFlow makes it easy for beginners and experts to create machine learning\nFocus on training and inference of deep neural networks.\nWorking with TensorFlow\n‹#›"
+    },
+    {
+      "slide_number": 4,
+      "content": "TensorFlow\nTensorFlow was developed by the Google Brain team for internal Google use in research and production.\nIt supports the following:\nMultidimensional-array based numeric computation (similar to NumPy)\nGPU and distributed processing\nAutomatic differentiation\nModel construction, training, and export\nWorking with TensorFlow\n‹#›"
+    },
+    {
+      "slide_number": 5,
+      "content": "TensorFlow\nTensorFlow operates on multidimensional arrays or tensors represented as tf.Tensor objects. Here is a two-dimensional tensor:\nTensor.shape: the size of the tensor along each of its axes.\nTensor.dtype: the type of all the elements in the tensor.\nWorking with TensorFlow\n‹#›"
+    },
+    {
+      "slide_number": 6,
+      "content": "TensorFlow\nTensorFlow can be used in a wide variety of programming languages, including Python, JavaScript, C++, and Java\nTensorFlow can run on multiple CPUs and GPUs, TPUs (with optional CUDA and SYCL extensions for general-purpose computing on graphics processing units).\nTensorFlow is available on 64-bit Linux, macOS, Windows, and mobile computing platforms including Android and iOS.\nWorking with TensorFlow\n‹#›"
+    },
+    {
+      "slide_number": 7,
+      "content": "TensorFlow\nTensor processing unit (TPU), an application-specific integrated circuit (ASIC, a hardware chip) built specifically for machine learning and tailored for TensorFlow.\nTensorFlow's APIs use Keras to allow users to make their own machine learning models.\nWorking with TensorFlow\n‹#›"
+    },
+    {
+      "slide_number": 8,
+      "content": "TensorFlow\nKeras is the high-level API of the TensorFlow platform. It provides an approachable, highly-productive interface for solving machine learning (ML) problems, with a focus on modern deep learning.\nKeras covers every step of the machine learning workflow, from data processing to hyperparameter tuning to deployment.\nIt was developed with a focus on enabling fast experimentation.\nWorking with TensorFlow\n‹#›"
+    },
+    {
+      "slide_number": 9,
+      "content": "TensorFlow\nThe core data structures of Keras are layers and models. A layer is a simple input/output transformation, and a model is a directed acyclic graph (DAG) of layers.\nLayers: the tf.keras.layers.Layer class is the fundamental abstraction in Keras. A Layer encapsulates a state (weights) and some computation (defined in the tf.keras.layers.Layer.call method).\nWorking with TensorFlow\n‹#›"
+    },
+    {
+      "slide_number": 10,
+      "content": "TensorFlow\nModels is an object that groups layers together and that can be trained on data.\nThe tf.keras.Model class features built-in training and evaluation methods:\ntf.keras.Model.fit: Trains the model for a fixed number of epochs.\ntf.keras.Model.predict: Generates output predictions for the input samples.\ntf.keras.Model.evaluate: Returns the loss and metrics values for the model; configured via the tf.keras.Model.compile method..\nWorking with TensorFlow\n‹#›"
+    },
+    {
+      "slide_number": 11,
+      "content": "TensorFlow\nTensorflow Projects for Beginners\nDriver Demand Prediction Project\nFake News Classification with TensorFlow\nPlant Species Identification\nSpeech Emotion Recognition using TensorFlow\nUltrasound Nerve Segmentation\nTime Series Forecasting.\nWorking with TensorFlow\n‹#›"
+    },
+    {
+      "slide_number": 12,
+      "content": "TensorFlow\nTensorflow Machine Learning Projects for Aspiring Data Scientist:\nNLP based ChatBot\nDogs and Cats Classification with TensorFlow\nObject Detection Machine Learning Project with TensorFlow\nReal-time Image Animation Project\nPlant Disease Detection Robot\nReinforcement Learning Game Player employing TensorFlow\nWorking with TensorFlow\n‹#›"
+    },
+    {
+      "slide_number": 13,
+      "content": "TensorFlow\nAdvanced TensorFlow Machine Learning Projects:\nLung Cancer Detection using TensorFlow\nGender Recognition Using Voice\nDetecting Spam using TensorFlow\nOptical Character Recognition using TensorFlow\nFace Recognition using TensorFlow\nBreast Cancer Classification Project using TensorFlow\nReal-time Hand Gesture Recognition using TensorFlow\nWorking with TensorFlow\n‹#›"
+    },
+    {
+      "slide_number": 14,
+      "content": "FPTU’s Projects\nWorking with TensorFlow\n‹#›"
+    },
+    {
+      "slide_number": 15,
+      "content": "Summary\nUnderstand the basic of TensorFlow\nThe application of TensorFlow\nWorking with TensorFlow\n‹#›"
+    },
+    {
+      "slide_number": 16,
+      "content": "Q & A\nWorking with TensorFlow\n‹#›"
+    }
+  ],
+  "draft": {
+    "title": "Tổng quan về TensorFlow và Keras",
+    "summary": "Tài liệu giới thiệu về TensorFlow, một nền tảng mã nguồn mở toàn diện dành cho máy học và mạng thần kinh sâu do Google Brain phát triển. TensorFlow hỗ trợ tính toán số học mảng nhiều chiều (tensors với các thuộc tính như shape, dtype), vi phân tự động, xử lý phân tán và hỗ trợ phần cứng GPU/TPU. Hệ thống hoạt động trên nhiều ngôn ngữ (Python, JavaScript, C++, Java) cùng nhiều hệ điều hành. TensorFlow sử dụng Keras làm API cấp cao giúp đơn giản hóa việc xây dựng, huấn luyện và triển khai mô hình thông qua hai cấu trúc dữ liệu cốt lõi là Lớp (Layers) và Mô hình (Models) với các phương thức như fit, predict và evaluate. Ngoài ra, bài giảng liệt kê các ứng dụng thực tế phong phú qua những dự án từ cơ bản đến nâng cao như dự đoán nhu cầu tài xế, phân loại tin giả, phát hiện ung thư và nhận dạng khuôn mặt.",
+    "citations": [
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13
+    ],
+    "confidence": 0.95,
+    "ai_generated": true
+  },
+  "approved": {
+    "title": "Tổng quan về TensorFlow và Keras",
+    "summary": "Tài liệu giới thiệu về TensorFlow, một nền tảng mã nguồn mở toàn diện dành cho máy học và mạng thần kinh sâu do Google Brain phát triển. TensorFlow hỗ trợ tính toán số học mảng nhiều chiều (tensors với các thuộc tính như shape, dtype), vi phân tự động, xử lý phân tán và hỗ trợ phần cứng GPU/TPU. Hệ thống hoạt động trên nhiều ngôn ngữ (Python, JavaScript, C++, Java) cùng nhiều hệ điều hành. TensorFlow sử dụng Keras làm API cấp cao giúp đơn giản hóa việc xây dựng, huấn luyện và triển khai mô hình thông qua hai cấu trúc dữ liệu cốt lõi là Lớp (Layers) và Mô hình (Models) với các phương thức như fit, predict và evaluate. Ngoài ra, bài giảng liệt kê các ứng dụng thực tế phong phú qua những dự án từ cơ bản đến nâng cao như dự đoán nhu cầu tài xế, phân loại tin giả, phát hiện ung thư và nhận dạng khuôn mặt.",
+    "citations": [
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13
+    ]
+  }
+}
