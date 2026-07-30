@@ -19,7 +19,7 @@ Học viên chuẩn bị vào buổi học mới **·** cần tóm tắt nhanh k
 ## 6. Automation dự kiến
 **Conditional** — AI chỉ tự động đưa ra tóm tắt/trích dẫn khi tìm thấy đúng đoạn căn cứ trong tài liệu bài giảng buổi trước; nếu thông tin mơ hồ hoặc không nằm trong bài giảng cũ thì từ chối hoặc yêu cầu học viên làm rõ.
 
-> **Lý do (cost-of-error):** Nếu AI tự bịa kiến thức (hallucinate) hoặc tóm tắt sai nội dung bài cũ, học viên sẽ hiểu sai bản chất môn học (sửa ĐẮT về mặt niềm tin và điểm số), do đó AI chỉ được làm tự động khi có căn cứ chắc chắn 100%.
+> **Lý do (cost-of-error):** Nếu AI tự bịa kiến thức (hallucinate) hoặc tóm tắt sai nội dung bài cũ, học viên sẽ hiểu sai bản chất môn học (sửa ĐẮT về mặt niềm tin và điểm số), do đó AI chỉ được làm tự động khi có căn cứ chắc chắn 100%.s
 
 ## 7. Willing Users & Phân công
 ### Willing Users (3 người ngoài nhóm)
@@ -28,6 +28,7 @@ Học viên chuẩn bị vào buổi học mới **·** cần tóm tắt nhanh k
 3. **Phạm Văn Minh** — Học viên Khóa 4 (Lớp Lab D – 301)
 4. **Nguyễn Tiến Đạt** — Học viên Khóa 3 (Lớp Lab E - 302)
 5. **Nguyễn Huy Hùng** — Học viên Khóa 4 (Lớp Lab D - 301)
+6. **** — Tutor Vlearn Codelabs
 
 
 ### Phân công nhóm
