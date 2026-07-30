@@ -1,0 +1,355 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="VLearn Spark — prototype trợ lý học tập từ tài liệu giảng viên.">
+  <title>VLearn Spark — Học đúng trọng tâm</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Baloo+2:wght@500;600;700;800&family=Nunito:wght@500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="ambient ambient-one"></div>
+  <div class="ambient ambient-two"></div>
+
+  <div class="app-shell">
+    <header class="topbar">
+      <a class="brand" href="#" aria-label="VLearn Spark">
+        <span class="brand-mark" aria-hidden="true">
+          <span>✦</span>
+        </span>
+        <span>
+          <strong>VLearn</strong>
+          <small>spark!</small>
+        </span>
+      </a>
+
+      <nav class="role-switcher" aria-label="Chuyển chế độ">
+        <button class="role-button" data-view="teacher">
+          <span>🧑‍🏫</span> Giảng viên
+        </button>
+        <button class="role-button active" data-view="student">
+          <span>🎒</span> Học viên
+        </button>
+      </nav>
+
+      <div class="profile-chip">
+        <div class="profile-copy">
+          <strong>Minh Anh</strong>
+          <span>Chuỗi 4 ngày 🔥</span>
+        </div>
+        <div class="avatar" aria-hidden="true">MA</div>
+      </div>
+    </header>
+
+    <main>
+      <section class="view teacher-view" id="teacher-view" aria-labelledby="teacher-title">
+        <div class="hero teacher-hero">
+          <div>
+            <span class="eyebrow purple">KHÔNG GIAN GIẢNG VIÊN</span>
+            <h1 id="teacher-title">Biến slide thành<br><span>kiến thức sống.</span></h1>
+            <p>Tải tài liệu lên một lần. Spark sẽ đọc, chia nhỏ và chuẩn bị nguồn kiến thức để học viên hỏi đáp.</p>
+          </div>
+          <div class="hero-mascot teacher-mascot" aria-hidden="true">
+            <div class="orbit orbit-a">PDF</div>
+            <div class="orbit orbit-b">AI</div>
+            <div class="mascot-face">🧠</div>
+          </div>
+        </div>
+
+        <div class="teacher-grid">
+          <article class="clay-card upload-card">
+            <div class="card-heading">
+              <div class="icon-bubble purple-bg">↥</div>
+              <div>
+                <span class="step-label">BƯỚC 01</span>
+                <h2>Tải tài liệu bài giảng</h2>
+              </div>
+            </div>
+
+            <label class="dropzone" id="dropzone" for="file-input">
+              <input id="file-input" type="file" accept=".pdf,.ppt,.pptx" hidden>
+              <span class="upload-illustration">📚</span>
+              <strong>Thả slide vào đây</strong>
+              <span>hoặc bấm để chọn PDF / PPTX</span>
+              <small>Tối đa 50 MB · Dữ liệu demo không được tải lên máy chủ</small>
+            </label>
+
+            <div class="selected-file hidden" id="selected-file">
+              <div class="file-icon">PDF</div>
+              <div class="file-info">
+                <strong id="file-name">Day 02 — Product Thinking.pdf</strong>
+                <span id="file-meta">64 trang · 8.2 MB</span>
+              </div>
+              <span class="check-badge">✓</span>
+            </div>
+
+            <button class="primary-button" id="process-button">
+              <span>✦</span> Đọc và tạo kho kiến thức
+            </button>
+          </article>
+
+          <article class="clay-card pipeline-card">
+            <div class="card-heading">
+              <div class="icon-bubble yellow-bg">⚡</div>
+              <div>
+                <span class="step-label">BƯỚC 02</span>
+                <h2>Spark đang làm gì?</h2>
+              </div>
+            </div>
+
+            <div class="pipeline">
+              <div class="pipeline-step" data-pipeline="extract">
+                <div class="pipeline-icon">📄</div>
+                <div>
+                  <strong>Đọc toàn bộ slide</strong>
+                  <span>Trích xuất chữ và cấu trúc</span>
+                </div>
+                <div class="status-dot"></div>
+              </div>
+              <div class="pipeline-line"><span></span></div>
+              <div class="pipeline-step" data-pipeline="understand">
+                <div class="pipeline-icon">🪄</div>
+                <div>
+                  <strong>LLM tạo bản nháp</strong>
+                  <span>Tách chủ đề và ý trọng tâm</span>
+                </div>
+                <div class="status-dot"></div>
+              </div>
+              <div class="pipeline-line"><span></span></div>
+              <div class="pipeline-step" data-pipeline="review">
+                <div class="pipeline-icon">🧑‍🏫</div>
+                <div>
+                  <strong>Giảng viên kiểm duyệt</strong>
+                  <span>Chỉnh sửa hoặc yêu cầu tạo lại</span>
+                </div>
+                <div class="status-dot"></div>
+              </div>
+              <div class="pipeline-line"><span></span></div>
+              <div class="pipeline-step" data-pipeline="store">
+                <div class="pipeline-icon">🗃️</div>
+                <div>
+                  <strong>Lưu kho kiến thức</strong>
+                  <span>Chỉ lưu sau khi được duyệt</span>
+                </div>
+                <div class="status-dot"></div>
+              </div>
+            </div>
+
+            <div class="processing-note" id="processing-note">
+              <span class="mini-spark">✦</span>
+              <p>Chọn một tài liệu để bắt đầu. Đây là luồng mô phỏng, không có file nào rời khỏi trình duyệt.</p>
+            </div>
+          </article>
+        </div>
+
+        <article class="clay-card review-card hidden" id="review-card">
+          <div class="review-header">
+            <div class="review-heading">
+              <div class="icon-bubble coral-bg">✎</div>
+              <div>
+                <span class="step-label">BƯỚC 03 · HUMAN-IN-THE-LOOP</span>
+                <h2>Kiểm duyệt nội dung LLM đã tạo</h2>
+                <p>Chưa có nội dung nào được lưu vào database. Hãy kiểm tra độ chính xác trước khi phát hành.</p>
+              </div>
+            </div>
+            <span class="draft-pill"><i></i> BẢN NHÁP AI</span>
+          </div>
+
+          <div class="review-grid">
+            <section class="document-preview">
+              <div class="document-toolbar">
+                <div>
+                  <span class="doc-icon">PDF</span>
+                  <p><strong>Day 02 — Product Thinking.pdf</strong><small>Trang nguồn đang đối chiếu: 18–24</small></p>
+                </div>
+                <span>Trang 18 / 64</span>
+              </div>
+              <div class="mock-slide">
+                <span class="slide-kicker">CORE CONCEPT</span>
+                <h3>Jobs To Be Done</h3>
+                <p>Đừng bắt đầu từ sản phẩm. Hãy bắt đầu từ công việc người dùng thực sự muốn hoàn thành.</p>
+                <div class="slide-formula">
+                  <b>Động từ</b><i>+</i><b>Đối tượng</b><i>+</i><b>Bối cảnh</b>
+                </div>
+                <small>Nguồn: Slide 18 · Product Thinking — Day 02</small>
+              </div>
+              <div class="source-confidence">
+                <span>🎯 Khớp nguồn</span>
+                <div><i></i></div>
+                <strong>94%</strong>
+              </div>
+            </section>
+
+            <section class="generated-content">
+              <div class="editor-heading">
+                <div>
+                  <span>✨ NỘI DUNG DO LLM TẠO</span>
+                  <strong id="draft-version">Bản nháp #1</strong>
+                </div>
+                <span class="editable-badge">Có thể chỉnh sửa</span>
+              </div>
+
+              <label for="topic-title">Tên chủ đề</label>
+              <input id="topic-title" type="text" value="Jobs To Be Done (JTBD)">
+
+              <label for="topic-summary">Nội dung tóm tắt</label>
+              <textarea id="topic-summary" rows="7">JTBD là công việc mà người dùng thực sự muốn hoàn thành, độc lập với công cụ hoặc sản phẩm họ đang sử dụng.
+
+Công thức: động từ + đối tượng + bối cảnh. Ví dụ: “Tìm lại đúng đoạn giảng viên giải thích một khái niệm mà không phải tua cả buổi học.”</textarea>
+
+              <div class="citation-editor">
+                <span>📎 Trích dẫn gắn kèm</span>
+                <strong>Slide 18–24 · T01-071 → T01-078</strong>
+                <button type="button" title="Chỉnh citation">✎</button>
+              </div>
+
+              <div class="review-checks">
+                <label><input type="checkbox" checked> Đúng với tài liệu gốc</label>
+                <label><input type="checkbox" checked> Không thêm kiến thức ngoài nguồn</label>
+                <label><input type="checkbox" checked> Phù hợp trình độ học viên</label>
+              </div>
+            </section>
+          </div>
+
+          <div class="review-actions">
+            <div class="review-status" id="review-status">
+              <span>💡</span>
+              <p><strong>Giảng viên là người quyết định cuối cùng</strong><small>Nội dung chỉ xuất hiện với học viên sau khi được duyệt.</small></p>
+            </div>
+            <button class="regenerate-button" id="regenerate-button"><span>↻</span> Tạo lại bằng LLM</button>
+            <button class="approve-button" id="approve-button"><span>✓</span> Duyệt & lưu vào database</button>
+          </div>
+        </article>
+
+        <article class="clay-card knowledge-card hidden" id="knowledge-card">
+          <div class="knowledge-header">
+            <div>
+              <span class="success-pill">✓ ĐÃ ĐƯỢC GIẢNG VIÊN DUYỆT</span>
+              <h2>Kho kiến thức “Product Thinking — Day 02”</h2>
+              <p>64 trang · 6 chủ đề · 28 đoạn kiến thức đã được lập chỉ mục</p>
+            </div>
+            <button class="secondary-button" data-view-jump="student">Thử hỏi như học viên →</button>
+          </div>
+          <div class="topic-row">
+            <span>🎯 Problem Scoping</span>
+            <span>🗺️ JTBD</span>
+            <span>⚖️ Automation</span>
+            <span>🧪 Evaluation</span>
+            <span>🧯 Failure Modes</span>
+            <span>📈 Success Metrics</span>
+          </div>
+        </article>
+      </section>
+
+      <section class="view student-view active" id="student-view" aria-labelledby="student-title">
+        <div class="hero student-hero">
+          <div>
+            <span class="eyebrow coral">TRỢ LÝ HỌC TẬP CỦA BẠN</span>
+            <h1 id="student-title">Sẵn sàng cho<br><span>buổi học tiếp theo?</span></h1>
+            <p>Hỏi bất cứ điều gì trong bài giảng. Spark tìm đúng đoạn nguồn trước khi trả lời — không đoán mò.</p>
+            <div class="hero-stats">
+              <div><strong>06</strong><span>chủ đề đã học</span></div>
+              <div><strong>28</strong><span>đoạn có nguồn</span></div>
+              <div><strong>100%</strong><span>có thể kiểm tra</span></div>
+            </div>
+          </div>
+          <div class="hero-mascot student-mascot" aria-hidden="true">
+            <div class="spark-ray ray-one"></div>
+            <div class="spark-ray ray-two"></div>
+            <div class="mascot-face">✨</div>
+            <span class="mascot-bubble">Hỏi mình nhé!</span>
+          </div>
+        </div>
+
+        <div class="learning-layout">
+          <aside class="lesson-panel clay-card">
+            <div class="lesson-title">
+              <span class="book-badge">📖</span>
+              <div>
+                <small>ĐANG HỌC</small>
+                <strong>Product Thinking</strong>
+              </div>
+            </div>
+
+            <div class="progress-block">
+              <div class="progress-label"><span>Tiến độ buổi 02</span><strong>72%</strong></div>
+              <div class="progress-track"><span></span></div>
+            </div>
+
+            <h3>Khám phá nhanh</h3>
+            <button class="quick-question" data-question="Tóm tắt 5 ý quan trọng nhất của buổi trước.">
+              <span class="quick-icon yellow-bg">⚡</span>
+              <span><strong>Tóm tắt buổi trước</strong><small>5 ý trọng tâm</small></span>
+              <b>›</b>
+            </button>
+            <button class="quick-question" data-question="JTBD là gì? Giải thích bằng một ví dụ dễ hiểu.">
+              <span class="quick-icon purple-bg">🎯</span>
+              <span><strong>Hiểu nhanh JTBD</strong><small>Kèm ví dụ thực tế</small></span>
+              <b>›</b>
+            </button>
+            <button class="quick-question" data-question="So sánh augment, conditional và automate. Khi nào nên dùng từng mức?">
+              <span class="quick-icon mint-bg">⚖️</span>
+              <span><strong>Chọn mức tự động</strong><small>So sánh 3 mức</small></span>
+              <b>›</b>
+            </button>
+
+            <div class="streak-card">
+              <span class="streak-flame">🔥</span>
+              <div><strong>Chuỗi 4 ngày!</strong><small>Học thêm 1 chủ đề để giữ chuỗi</small></div>
+            </div>
+          </aside>
+
+          <article class="chat-panel clay-card">
+            <div class="chat-header">
+              <div class="assistant-identity">
+                <div class="assistant-avatar">✦</div>
+                <div><strong>Spark Tutor</strong><span><i></i> Đang trực tuyến</span></div>
+              </div>
+              <button class="icon-button" id="clear-chat" title="Xoá hội thoại" aria-label="Xoá hội thoại">↻</button>
+            </div>
+
+            <div class="chat-messages" id="chat-messages" aria-live="polite">
+              <div class="message-row assistant-row">
+                <div class="tiny-avatar">✦</div>
+                <div class="message assistant-message">
+                  <p>Chào Minh Anh! 👋 Mình đã đọc xong tài liệu <strong>Product Thinking — Day 02</strong>.</p>
+                  <p>Bạn muốn ôn nhanh phần nào trước buổi học hôm nay?</p>
+                  <div class="source-chip">📚 Nguồn: 64 trang bài giảng</div>
+                </div>
+              </div>
+            </div>
+
+            <div class="suggestion-row" id="suggestion-row">
+              <button data-question="Tóm tắt 5 ý quan trọng nhất của buổi trước.">⚡ Tóm tắt nhanh</button>
+              <button data-question="Cho tôi một câu quiz để kiểm tra kiến thức.">🧩 Quiz thử thách</button>
+              <button data-question="Nội dung nào tôi cần chuẩn bị cho buổi tiếp theo?">🗓️ Chuẩn bị bài mới</button>
+            </div>
+
+            <form class="chat-composer" id="chat-form">
+              <label for="chat-input" class="sr-only">Nhập câu hỏi</label>
+              <textarea id="chat-input" rows="1" placeholder="Hỏi về nội dung bài giảng..." required></textarea>
+              <button type="submit" aria-label="Gửi câu hỏi">➤</button>
+              <small>Spark chỉ trả lời dựa trên tài liệu và sẽ nói rõ khi không chắc.</small>
+            </form>
+          </article>
+        </div>
+      </section>
+    </main>
+
+    <footer>
+      <span>Prototype UI · Dữ liệu và phản hồi đang được mô phỏng</span>
+      <span>Made for VLearn Hackathon <b>✦</b></span>
+    </footer>
+  </div>
+
+  <div class="toast" id="toast" role="status">
+    <span>✓</span>
+    <p><strong>Kho kiến thức đã sẵn sàng!</strong><small>Học viên có thể bắt đầu hỏi đáp.</small></p>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
