@@ -1,7 +1,10 @@
 const state = {
   selectedFile: null,
   processing: false,
-  knowledgeReady: false
+  knowledgeReady: false,
+  documentId: null,
+  draftId: null,
+  backendAvailable: null
 };
 
 const roleButtons = document.querySelectorAll(".role-button");
@@ -39,6 +42,69 @@ const starterMessage = `
     </div>
   </div>
 `;
+
+async function apiRequest(path, options = {}) {
+  const response = await fetch(path, {
+    ...options,
+    headers: {
+      "Content-Type": "application/json",
+      ...(options.headers || {})
+    }
+  });
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(payload.error || `API error ${response.status}`);
+  }
+  state.backendAvailable = true;
+  return payload;
+}
+
+function escapeHtml(value) {
+  return String(value)
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#039;");
+}
+
+function currentDraftPayload() {
+  return {
+    topicTitle: topicTitle.value.trim(),
+    summary: topicSummary.value.trim(),
+    citations: [
+      {
+        label: "Slide 18–24",
+        transcriptRange: "T01-071 → T01-078"
+      }
+    ],
+    sourcePageStart: 18,
+    sourcePageEnd: 24,
+    confidence: 0.94
+  };
+}
+
+async function createStoredDraft() {
+  if (!state.documentId) {
+    const documentPayload = await apiRequest("/api/documents", {
+      method: "POST",
+      body: JSON.stringify({
+        fileName: state.selectedFile?.name || "Day 02 — Product Thinking.pdf",
+        fileSize: state.selectedFile?.size || 0,
+        pageCount: 64,
+        uploadedBy: "Minh Anh"
+      })
+    });
+    state.documentId = documentPayload.document.id;
+  }
+
+  const draftPayload = await apiRequest(`/api/documents/${state.documentId}/drafts`, {
+    method: "POST",
+    body: JSON.stringify(currentDraftPayload())
+  });
+  state.draftId = draftPayload.draft.id;
+  return draftPayload.draft;
+}
 
 const answers = [
   {
@@ -128,6 +194,8 @@ function setSelectedFile(file) {
     : "8.2 MB";
   fileMeta.textContent = `64 trang · ${size}`;
   selectedFile.classList.remove("hidden");
+  state.documentId = null;
+  state.draftId = null;
 }
 
 fileInput.addEventListener("change", (event) => {
@@ -189,11 +257,22 @@ async function runPipeline() {
     if (pipelineLines[index]) pipelineLines[index].classList.add("done");
   }
 
+  let persistenceMessage = "Bản nháp đã tạo xong.";
+  try {
+    const draft = await createStoredDraft();
+    draftVersion.textContent = `Bản nháp #${draft.version}`;
+    persistenceMessage = "Bản nháp đã lưu ở Supabase với trạng thái chờ giảng viên duyệt.";
+  } catch (error) {
+    state.backendAvailable = false;
+    console.warn("Supabase API chưa khả dụng, tiếp tục ở chế độ demo:", error);
+    persistenceMessage = "Backend chưa kết nối — đang dùng bản nháp demo trong trình duyệt.";
+  }
+
   state.processing = false;
   processButton.disabled = false;
   processButton.innerHTML = "<span>✓</span> Đã tạo bản nháp";
   pipelineSteps[2].classList.add("active");
-  processingNote.textContent = "Bản nháp đã tạo xong. Đang chờ giảng viên kiểm tra trước khi lưu database.";
+  processingNote.textContent = `${persistenceMessage} Đang chờ giảng viên kiểm tra.`;
   reviewCard.classList.remove("hidden");
   reviewCard.scrollIntoView({ behavior: "smooth", block: "start" });
 }
@@ -232,7 +311,17 @@ regenerateButton.addEventListener("click", async () => {
   regenerationCount += 1;
   topicTitle.value = draft.title;
   topicSummary.value = draft.summary;
-  draftVersion.textContent = `Bản nháp #${regenerationCount + 1}`;
+  let persistedVersion = regenerationCount + 1;
+  if (state.backendAvailable && state.documentId) {
+    try {
+      const storedDraft = await createStoredDraft();
+      persistedVersion = storedDraft.version;
+    } catch (error) {
+      state.backendAvailable = false;
+      console.warn("Không thể lưu bản nháp tạo lại:", error);
+    }
+  }
+  draftVersion.textContent = `Bản nháp #${persistedVersion}`;
   regenerateButton.innerHTML = "<span>↻</span> Tạo lại bằng LLM";
   regenerateButton.disabled = false;
   approveButton.disabled = false;
@@ -263,7 +352,46 @@ approveButton.addEventListener("click", async () => {
   pipelineLines[2].classList.add("done");
   pipelineSteps[3].classList.add("active");
   processingNote.textContent = "Giảng viên đã duyệt. Đang tạo chỉ mục và lưu nội dung vào database...";
-  await wait(950);
+  try {
+    if (state.documentId && state.draftId) {
+      await apiRequest(`/api/drafts/${state.draftId}`, {
+        method: "PUT",
+        body: JSON.stringify({
+          ...currentDraftPayload(),
+          teacherNote: "Đã đối chiếu trên giao diện kiểm duyệt."
+        })
+      });
+      await apiRequest(`/api/drafts/${state.draftId}/approve`, {
+        method: "POST",
+        body: JSON.stringify({
+          reviewedBy: "Minh Anh",
+          confirmations: {
+            sourceAccurate: true,
+            noOutsideKnowledge: true,
+            levelAppropriate: true
+          }
+        })
+      });
+    } else {
+      await wait(950);
+    }
+  } catch (error) {
+    console.error("Không thể phê duyệt trên Supabase:", error);
+    pipelineSteps[2].classList.remove("done");
+    pipelineSteps[2].classList.add("active");
+    pipelineSteps[3].classList.remove("active");
+    pipelineLines[2].classList.remove("done");
+    processingNote.textContent = `Không thể lưu database: ${error.message}`;
+    reviewStatus.innerHTML = `
+      <span>⚠️</span>
+      <p><strong>Lưu Supabase thất bại</strong><small>${escapeHtml(error.message)}</small></p>
+    `;
+    state.processing = false;
+    approveButton.disabled = false;
+    regenerateButton.disabled = false;
+    approveButton.innerHTML = "<span>✓</span> Thử duyệt & lưu lại";
+    return;
+  }
   pipelineSteps[3].classList.remove("active");
   pipelineSteps[3].classList.add("done");
 
@@ -333,7 +461,21 @@ function addAssistantMessage(answer) {
   chatMessages.appendChild(row);
 }
 
-function findAnswer(question) {
+function findAnswer(question, databaseSearch) {
+  if (databaseSearch?.results?.length) {
+    const result = databaseSearch.results[0];
+    const citation = result.citation || {};
+    const pageLabel = citation.pageStart
+      ? `Slide ${citation.pageStart}${citation.pageEnd ? `–${citation.pageEnd}` : ""}`
+      : "Kho kiến thức đã duyệt";
+    return {
+      hard: databaseSearch.needsLlmSynthesis,
+      fromDatabase: true,
+      answer: `<p>${escapeHtml(result.content).replaceAll("\n", "<br>")}</p>`,
+      source: `${pageLabel} · Nội dung đã được giảng viên duyệt`
+    };
+  }
+
   return answers.find((item) => item.match.test(question)) || {
     hard: true,
     answer: `
@@ -342,6 +484,20 @@ function findAnswer(question) {
     `,
     source: "Không có nguồn phù hợp trong tài liệu"
   };
+}
+
+async function searchKnowledge(question) {
+  if (state.backendAvailable === false) return null;
+  try {
+    return await apiRequest("/api/knowledge/search", {
+      method: "POST",
+      body: JSON.stringify({ question, limit: 3 })
+    });
+  } catch (error) {
+    state.backendAvailable = false;
+    console.warn("Không thể tìm trên Supabase, dùng phản hồi demo:", error);
+    return null;
+  }
 }
 
 async function askQuestion(question) {
@@ -357,7 +513,8 @@ async function askQuestion(question) {
   await wait(650);
   thinking.remove();
 
-  const answer = findAnswer(cleanQuestion);
+  const databaseSearch = await searchKnowledge(cleanQuestion);
+  const answer = findAnswer(cleanQuestion, databaseSearch);
   addTrace(answer.hard);
   chatMessages.scrollTop = chatMessages.scrollHeight;
   await wait(answer.hard ? 900 : 550);
