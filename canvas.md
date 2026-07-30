@@ -26,9 +26,12 @@ Học viên chuẩn bị vào buổi học mới **·** cần tóm tắt nhanh k
 1. **Phạm Tuấn Anh** — Học viên Khóa 4 (Lớp Lab D – 301)
 2. **Cao Nguyệt Ánh** — Học viên Khóa 3 (Lớp Lab E – 302)
 3. **Phạm Văn Minh** — Học viên Khóa 4 (Lớp Lab D – 301)
+4. **Nguyễn Tiến Đạt** — Học viên Khóa 3 (Lớp Lab E - 302)
+5. **Nguyễn Huy Hùng** — Học viên Khóa 4 (Lớp Lab D - 301)
+
 
 ### Phân công nhóm
 - **Phạm Phúc Minh:** Mining Chatlog + Viết Evidence & Spec (§1-§2)
-- **Nguyễn Xuân Huy:** Build Prototype (Flow chính trên Lovable)
+- **Nguyễn Xuân Huy:** Build Prototype 
 - **Dương Đức Trung:** Prompt Engineering + Gọi API Gemini + Golden set
 - **Trần Quốc Việt:** Validation log với 3 Willing Users + Slide demo
