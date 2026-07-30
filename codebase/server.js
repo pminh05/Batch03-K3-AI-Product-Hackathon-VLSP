@@ -1,11 +1,21 @@
 const path = require("node:path");
+const crypto = require("node:crypto");
 const express = require("express");
+const multer = require("multer");
+const pdfParse = require("pdf-parse");
+const JSZip = require("jszip");
 const { Pool } = require("pg");
 require("dotenv").config({ path: path.join(__dirname, ".env") });
 
 const app = express();
 const port = Number(process.env.PORT || 3000);
 const databaseUrl = process.env.DATABASE_URL;
+const geminiApiKey = process.env.GEMINI_API_KEY;
+const geminiModel = process.env.GEMINI_MODEL || "gemini-3.6-flash";
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 50 * 1024 * 1024, files: 1 }
+});
 
 if (!databaseUrl) {
   console.error("Thiếu DATABASE_URL. Hãy copy .env.example thành .env và điền Supabase connection string.");
@@ -71,9 +81,232 @@ function asyncRoute(handler) {
   };
 }
 
+function decodeXml(value) {
+  return value
+    .replaceAll("&lt;", "<")
+    .replaceAll("&gt;", ">")
+    .replaceAll("&amp;", "&")
+    .replaceAll("&quot;", '"')
+    .replaceAll("&apos;", "'");
+}
+
+async function extractPdfSlides(buffer) {
+  const slides = [];
+  await pdfParse(buffer, {
+    pagerender: async (page) => {
+      const text = await page.getTextContent();
+      const content = text.items.map((item) => item.str).join(" ").trim();
+      slides.push({ slideNumber: slides.length + 1, content });
+      return content;
+    }
+  });
+  return slides;
+}
+
+async function extractPptxSlides(buffer) {
+  const zip = await JSZip.loadAsync(buffer);
+  const entries = Object.keys(zip.files)
+    .filter((name) => /^ppt\/slides\/slide\d+\.xml$/.test(name))
+    .sort((a, b) => Number(a.match(/\d+/)[0]) - Number(b.match(/\d+/)[0]));
+  return Promise.all(entries.map(async (name, index) => {
+    const xml = await zip.file(name).async("string");
+    const content = [...xml.matchAll(/<a:t>([\s\S]*?)<\/a:t>/g)]
+      .map((match) => decodeXml(match[1]).trim())
+      .filter(Boolean)
+      .join("\n");
+    return { slideNumber: index + 1, content };
+  }));
+}
+
+async function extractSlides(file) {
+  const extension = path.extname(file.originalname).toLowerCase();
+  if (extension === ".pdf") return extractPdfSlides(file.buffer);
+  if (extension === ".pptx") return extractPptxSlides(file.buffer);
+  const error = new Error("Chỉ hỗ trợ PDF và PPTX.");
+  error.status = 415;
+  throw error;
+}
+
+async function understandSlides(slides) {
+  if (!geminiApiKey) {
+    const error = new Error("Thiếu GEMINI_API_KEY trong codebase/.env.");
+    error.status = 503;
+    throw error;
+  }
+  const source = slides
+    .filter((slide) => slide.content)
+    .map((slide) => `[SLIDE ${slide.slideNumber}]\n${slide.content}`)
+    .join("\n\n");
+  if (!source) {
+    const error = new Error("Không trích xuất được chữ trong tài liệu.");
+    error.status = 422;
+    throw error;
+  }
+  const prompt = `Bạn là AI đọc slide. Chỉ dùng SOURCE, tuyệt đối không thêm kiến thức ngoài.
+Hãy trả về đúng một JSON object:
+{
+  "title": "tên chủ đề chính",
+  "summary": "tóm tắt tiếng Việt 120-220 từ",
+  "citations": [các số slide thực sự hỗ trợ],
+  "confidence": số từ 0 đến 1,
+  "source_slide": một số slide tiêu biểu,
+  "source_excerpt": "trích đoạn ngắn nguyên ý từ slide tiêu biểu"
+}
+
+SOURCE:
+${source.slice(0, 500000)}`;
+  const endpoint =
+    `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(geminiModel)}:generateContent?key=${encodeURIComponent(geminiApiKey)}`;
+  let aiResponse;
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    aiResponse = await fetch(endpoint, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        contents: [{ parts: [{ text: prompt }] }],
+        generationConfig: { responseMimeType: "application/json" }
+      })
+    });
+    if (![429, 500, 502, 503, 504].includes(aiResponse.status) || attempt === 3) {
+      break;
+    }
+    await new Promise((resolve) => setTimeout(resolve, attempt * 700));
+  }
+  const payload = await aiResponse.json();
+  if (!aiResponse.ok) {
+    const error = new Error(payload.error?.message || "Gemini API thất bại.");
+    error.status = aiResponse.status;
+    throw error;
+  }
+  const raw = payload.candidates?.[0]?.content?.parts?.[0]?.text;
+  let result;
+  try {
+    result = JSON.parse(raw);
+  } catch {
+    const error = new Error("Gemini trả về JSON không hợp lệ.");
+    error.status = 502;
+    throw error;
+  }
+  const validSlides = new Set(slides.map((slide) => slide.slideNumber));
+  const citations = [...new Set(
+    (Array.isArray(result.citations) ? result.citations : [])
+      .map(Number)
+      .filter((number) => validSlides.has(number))
+  )].sort((a, b) => a - b);
+  if (!result.title || !result.summary || !citations.length) {
+    const error = new Error("Kết quả AI thiếu title, summary hoặc citation hợp lệ.");
+    error.status = 502;
+    throw error;
+  }
+  const sourceSlide = validSlides.has(Number(result.source_slide))
+    ? Number(result.source_slide)
+    : citations[0];
+  return {
+    title: String(result.title).trim(),
+    summary: String(result.summary).trim(),
+    citations,
+    confidence: clampNumber(result.confidence, 0, 1, 0),
+    sourceSlide,
+    sourceExcerpt: String(result.source_excerpt || "").trim()
+  };
+}
+
 app.get("/api/health", asyncRoute(async (_request, response) => {
   const result = await pool.query("select now() as database_time");
   response.json({ ok: true, databaseTime: result.rows[0].database_time });
+}));
+
+app.post("/api/process", upload.single("slideFile"), asyncRoute(async (request, response) => {
+  if (!request.file) {
+    const error = new Error("Chưa có file slide.");
+    error.status = 400;
+    throw error;
+  }
+  const fileHash = crypto.createHash("sha256").update(request.file.buffer).digest("hex");
+  const existing = await pool.query(
+    `select d.*, cd.*
+     from public.documents d
+     join lateral (
+       select * from public.content_drafts
+       where document_id = d.id
+       order by version desc limit 1
+     ) cd on true
+     where d.file_hash = $1`,
+    [fileHash]
+  );
+  if (existing.rowCount) {
+    const row = existing.rows[0];
+    return response.json({
+      documentId: row.document_id,
+      draftId: row.id,
+      fileName: row.file_name,
+      pageCount: row.page_count,
+      deduplicated: true,
+      draft: {
+        title: row.title,
+        summary: row.summary,
+        citations: row.citations,
+        confidence: Number(row.confidence),
+        version: row.version,
+        sourceSlide: row.source_page_start,
+        sourceExcerpt: ""
+      }
+    });
+  }
+
+  const slides = await extractSlides(request.file);
+  const ai = await understandSlides(slides);
+  const client = await pool.connect();
+  try {
+    await client.query("begin");
+    const documentResult = await client.query(
+      `insert into public.documents
+        (file_name, file_hash, file_size_bytes, page_count, status, uploaded_by)
+       values ($1, $2, $3, $4, 'pending_review', $5)
+       returning *`,
+      [
+        request.file.originalname,
+        fileHash,
+        request.file.size,
+        slides.length,
+        String(request.body.uploadedBy || "demo-teacher").slice(0, 200)
+      ]
+    );
+    const document = documentResult.rows[0];
+    const draftResult = await client.query(
+      `insert into public.content_drafts
+        (document_id, version, title, summary, citations, source_page_start,
+         source_page_end, confidence, status)
+       values ($1, 1, $2, $3, $4::jsonb, $5, $6, $7, 'pending_review')
+       returning *`,
+      [
+        document.id,
+        ai.title,
+        ai.summary,
+        JSON.stringify(ai.citations),
+        Math.min(...ai.citations),
+        Math.max(...ai.citations),
+        ai.confidence
+      ]
+    );
+    await client.query("commit");
+    response.status(201).json({
+      documentId: document.id,
+      draftId: draftResult.rows[0].id,
+      fileName: document.file_name,
+      pageCount: document.page_count,
+      deduplicated: false,
+      draft: {
+        ...ai,
+        version: draftResult.rows[0].version
+      }
+    });
+  } catch (error) {
+    await client.query("rollback");
+    throw error;
+  } finally {
+    client.release();
+  }
 }));
 
 app.post("/api/documents", asyncRoute(async (request, response) => {
@@ -95,7 +328,7 @@ app.post("/api/documents", asyncRoute(async (request, response) => {
 
 app.post("/api/documents/:documentId/drafts", asyncRoute(async (request, response) => {
   const documentId = requireUuid(request.params.documentId, "documentId");
-  const topicTitle = requireText(request.body.topicTitle, "topicTitle", 500);
+  const title = requireText(request.body.title, "title", 500);
   const summary = requireText(request.body.summary, "summary");
   const citations = Array.isArray(request.body.citations) ? request.body.citations : [];
   const confidence = clampNumber(request.body.confidence, 0, 1, null);
@@ -124,14 +357,14 @@ app.post("/api/documents/:documentId/drafts", asyncRoute(async (request, respons
 
     const draftResult = await client.query(
       `insert into public.content_drafts
-        (document_id, version, topic_title, summary, citations,
+        (document_id, version, title, summary, citations,
          source_page_start, source_page_end, confidence, status)
        values ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, 'pending_review')
        returning *`,
       [
         documentId,
         version,
-        topicTitle,
+        title,
         summary,
         JSON.stringify(citations),
         sourcePageStart,
@@ -156,20 +389,20 @@ app.post("/api/documents/:documentId/drafts", asyncRoute(async (request, respons
 
 app.put("/api/drafts/:draftId", asyncRoute(async (request, response) => {
   const draftId = requireUuid(request.params.draftId, "draftId");
-  const topicTitle = requireText(request.body.topicTitle, "topicTitle", 500);
+  const title = requireText(request.body.title, "title", 500);
   const summary = requireText(request.body.summary, "summary");
   const citations = Array.isArray(request.body.citations) ? request.body.citations : [];
   const teacherNote = String(request.body.teacherNote || "").slice(0, 5_000);
 
   const result = await pool.query(
     `update public.content_drafts
-     set topic_title = $2,
+     set title = $2,
          summary = $3,
          citations = $4::jsonb,
          teacher_note = $5
      where id = $1 and status = 'pending_review'
      returning *`,
-    [draftId, topicTitle, summary, JSON.stringify(citations), teacherNote]
+    [draftId, title, summary, JSON.stringify(citations), teacherNote]
   );
 
   if (!result.rowCount) {
@@ -254,7 +487,7 @@ app.post("/api/drafts/:draftId/approve", asyncRoute(async (request, response) =>
       [
         draft.document_id,
         draftId,
-        draft.topic_title,
+        draft.title,
         draft.summary,
         JSON.stringify(citation),
         reviewedBy
@@ -345,8 +578,14 @@ app.use(express.static(__dirname, {
 app.use((error, _request, response, _next) => {
   const status = Number(error.status || 500);
   if (status >= 500) console.error(error);
+  const safeUpstreamError =
+    [502, 503, 504].includes(status) &&
+    /Gemini|AI|JSON|title|summary|citation/i.test(error.message || "");
   response.status(status).json({
-    error: status >= 500 ? "Lỗi máy chủ. Vui lòng thử lại." : error.message
+    error:
+      status >= 500 && !safeUpstreamError
+        ? "Lỗi máy chủ. Vui lòng thử lại."
+        : error.message
   });
 });
 

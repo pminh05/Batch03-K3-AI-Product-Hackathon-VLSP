@@ -3,6 +3,7 @@ create extension if not exists pgcrypto;
 create table if not exists public.documents (
   id uuid primary key default gen_random_uuid(),
   file_name text not null,
+  file_hash text unique,
   file_size_bytes bigint not null default 0 check (file_size_bytes >= 0),
   page_count integer not null default 0 check (page_count >= 0),
   status text not null default 'processing'
@@ -16,7 +17,7 @@ create table if not exists public.content_drafts (
   id uuid primary key default gen_random_uuid(),
   document_id uuid not null references public.documents(id) on delete cascade,
   version integer not null default 1 check (version > 0),
-  topic_title text not null,
+  title text not null,
   summary text not null,
   citations jsonb not null default '[]'::jsonb,
   source_page_start integer,
@@ -31,6 +32,27 @@ create table if not exists public.content_drafts (
   updated_at timestamptz not null default now(),
   unique (document_id, version)
 );
+
+-- Migration an toàn cho database đã tạo bằng phiên bản cũ.
+do $$
+begin
+  if exists (
+    select 1
+    from information_schema.columns
+    where table_schema = 'public'
+      and table_name = 'content_drafts'
+      and column_name = 'topic_title'
+  ) and not exists (
+    select 1
+    from information_schema.columns
+    where table_schema = 'public'
+      and table_name = 'content_drafts'
+      and column_name = 'title'
+  ) then
+    alter table public.content_drafts rename column topic_title to title;
+  end if;
+end
+$$;
 
 create table if not exists public.knowledge_chunks (
   id uuid primary key default gen_random_uuid(),
@@ -50,6 +72,10 @@ create table if not exists public.knowledge_chunks (
 
 create index if not exists idx_documents_status
   on public.documents(status);
+
+alter table public.documents add column if not exists file_hash text;
+create unique index if not exists idx_documents_file_hash_unique
+  on public.documents(file_hash) where file_hash is not null;
 
 create index if not exists idx_content_drafts_document
   on public.content_drafts(document_id, version desc);

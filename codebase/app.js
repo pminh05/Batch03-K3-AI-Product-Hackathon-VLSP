@@ -4,6 +4,8 @@ const state = {
   knowledgeReady: false,
   documentId: null,
   draftId: null,
+  aiDraft: null,
+  pageCount: 0,
   backendAvailable: null
 };
 
@@ -44,12 +46,15 @@ const starterMessage = `
 `;
 
 async function apiRequest(path, options = {}) {
+  const isFormData = options.body instanceof FormData;
   const response = await fetch(path, {
     ...options,
-    headers: {
-      "Content-Type": "application/json",
-      ...(options.headers || {})
-    }
+    headers: isFormData
+      ? { ...(options.headers || {}) }
+      : {
+          "Content-Type": "application/json",
+          ...(options.headers || {})
+        }
   });
   const payload = await response.json().catch(() => ({}));
   if (!response.ok) {
@@ -70,32 +75,30 @@ function escapeHtml(value) {
 
 function currentDraftPayload() {
   return {
-    topicTitle: topicTitle.value.trim(),
+    title: topicTitle.value.trim(),
     summary: topicSummary.value.trim(),
-    citations: [
-      {
-        label: "Slide 18–24",
-        transcriptRange: "T01-071 → T01-078"
-      }
-    ],
-    sourcePageStart: 18,
-    sourcePageEnd: 24,
-    confidence: 0.94
+    citations: state.aiDraft?.citations || [],
+    sourcePageStart: state.aiDraft?.citations?.[0] || null,
+    sourcePageEnd: state.aiDraft?.citations?.at(-1) || null,
+    confidence: state.aiDraft?.confidence ?? null
   };
 }
 
 async function createStoredDraft() {
   if (!state.documentId) {
-    const documentPayload = await apiRequest("/api/documents", {
+    const form = new FormData();
+    form.append("slideFile", state.selectedFile);
+    form.append("uploadedBy", "Minh Anh");
+    const payload = await apiRequest("/api/process", {
       method: "POST",
-      body: JSON.stringify({
-        fileName: state.selectedFile?.name || "Day 02 — Product Thinking.pdf",
-        fileSize: state.selectedFile?.size || 0,
-        pageCount: 64,
-        uploadedBy: "Minh Anh"
-      })
+      body: form
     });
-    state.documentId = documentPayload.document.id;
+    state.documentId = payload.documentId;
+    state.draftId = payload.draftId;
+    state.aiDraft = payload.draft;
+    state.pageCount = payload.pageCount;
+    renderAiDraft(payload);
+    return payload.draft;
   }
 
   const draftPayload = await apiRequest(`/api/documents/${state.documentId}/drafts`, {
@@ -104,6 +107,32 @@ async function createStoredDraft() {
   });
   state.draftId = draftPayload.draft.id;
   return draftPayload.draft;
+}
+
+function renderAiDraft(payload) {
+  const draft = payload.draft;
+  const citations = draft.citations || [];
+  const sourceSlide = draft.sourceSlide || citations[0] || 1;
+  topicTitle.value = draft.title;
+  topicSummary.value = draft.summary;
+  document.querySelector(".document-toolbar strong").textContent = payload.fileName;
+  document.querySelector(".document-toolbar small").textContent =
+    `Trang nguồn đang đối chiếu: ${citations.join(", ") || "chưa có"}`;
+  document.querySelector(".document-toolbar > span").textContent =
+    `Trang ${sourceSlide} / ${payload.pageCount}`;
+  document.querySelector(".mock-slide .slide-kicker").textContent =
+    `SLIDE ${sourceSlide}`;
+  document.querySelector(".mock-slide h3").textContent = draft.title;
+  document.querySelector(".mock-slide p").textContent =
+    draft.sourceExcerpt || draft.summary;
+  document.querySelector(".mock-slide small").textContent =
+    `Nguồn: Slide ${sourceSlide} · ${payload.fileName}`;
+  document.querySelector(".source-confidence strong").textContent =
+    `${Math.round(Number(draft.confidence || 0) * 100)}%`;
+  document.querySelector(".citation-editor strong").textContent =
+    citations.length
+      ? citations.map((number) => `Slide ${number}`).join(" · ")
+      : "Chưa có trích dẫn hợp lệ";
 }
 
 const answers = [
@@ -196,6 +225,8 @@ function setSelectedFile(file) {
   selectedFile.classList.remove("hidden");
   state.documentId = null;
   state.draftId = null;
+  state.aiDraft = null;
+  state.pageCount = 0;
 }
 
 fileInput.addEventListener("change", (event) => {
@@ -264,8 +295,13 @@ async function runPipeline() {
     persistenceMessage = "Bản nháp đã lưu ở Supabase với trạng thái chờ giảng viên duyệt.";
   } catch (error) {
     state.backendAvailable = false;
-    console.warn("Supabase API chưa khả dụng, tiếp tục ở chế độ demo:", error);
-    persistenceMessage = "Backend chưa kết nối — đang dùng bản nháp demo trong trình duyệt.";
+    console.error("Không thể xử lý slide:", error);
+    state.processing = false;
+    processButton.disabled = false;
+    processButton.innerHTML = "<span>↻</span> Thử đọc lại slide";
+    processingNote.textContent = `Không thể tạo bản nháp: ${error.message}`;
+    pipelineSteps.forEach((step) => step.classList.remove("active"));
+    return;
   }
 
   state.processing = false;
