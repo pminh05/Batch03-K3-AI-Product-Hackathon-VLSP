@@ -9,12 +9,14 @@
     "dev": "node --watch server.js",
     "db:migrate": "node migrate.js",
     "db:reindex": "node reindex.js",
-    "check": "node --check server.js && node --check app.js"
+    "storage:sync": "node sync-storage.js",
+    "check": "node --check server.js && node --check app.js && node --check sync-storage.js"
   },
   "engines": {
     "node": ">=18"
   },
   "dependencies": {
+    "@supabase/supabase-js": "^2.111.0",
     "dotenv": "^16.4.7",
     "express": "^4.21.2",
     "jszip": "^3.10.1",

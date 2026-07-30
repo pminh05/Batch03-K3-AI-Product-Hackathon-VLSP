@@ -70,10 +70,10 @@
             </div>
 
             <label class="dropzone" id="dropzone" for="file-input">
-              <input id="file-input" type="file" accept=".pdf,.ppt,.pptx" hidden>
+              <input id="file-input" type="file" accept=".pdf,application/pdf" hidden>
               <span class="upload-illustration">📚</span>
               <strong>Thả slide vào đây</strong>
-              <span>hoặc bấm để chọn PDF / PPTX</span>
+              <span>hoặc bấm để chọn PDF</span>
               <small>Tối đa 50 MB · Dữ liệu demo không được tải lên máy chủ</small>
             </label>
 
@@ -245,7 +245,7 @@ Công thức: động từ + đối tượng + bối cảnh. Ví dụ: “Tìm l
       </section>
 
       <section class="view student-view active" id="student-view" aria-labelledby="student-title">
-        <div class="hero student-hero">
+        <div class="hero student-hero hidden" aria-hidden="true">
           <div>
             <span class="eyebrow coral">TRỢ LÝ HỌC TẬP CỦA BẠN</span>
             <h1 id="student-title">Sẵn sàng cho<br><span>buổi học tiếp theo?</span></h1>
@@ -264,41 +264,61 @@ Công thức: động từ + đối tượng + bối cảnh. Ví dụ: “Tìm l
           </div>
         </div>
 
+        <section class="student-library" id="student-library" aria-labelledby="student-library-title">
+          <div class="library-heading">
+            <div>
+              <span class="eyebrow purple">THƯ VIỆN BÀI GIẢNG</span>
+              <h1 id="student-library-title">Hôm nay bạn muốn<br><span>học bài nào?</span></h1>
+              <p>Chọn một bộ slide đã được giảng viên kiểm duyệt để bắt đầu học cùng Spark Tutor.</p>
+            </div>
+            <div class="library-mascot" aria-hidden="true">📚</div>
+          </div>
+
+          <div class="document-library-grid" id="document-library-grid" aria-live="polite">
+            <div class="library-state">
+              <span class="library-loader">✦</span>
+              <strong>Đang lấy bài giảng đã duyệt...</strong>
+              <small>Spark đang mở thư viện của bạn</small>
+            </div>
+          </div>
+        </section>
+
+        <section class="student-workspace hidden" id="student-workspace" aria-label="Không gian học tập">
+          <div class="workspace-toolbar">
+            <button class="back-library-button" id="back-to-library" type="button">
+              <span>‹</span> Tất cả bài giảng
+            </button>
+            <div>
+              <small>ĐANG HỌC</small>
+              <strong id="workspace-document-title">Bài giảng</strong>
+            </div>
+          </div>
+
         <div class="learning-layout">
           <aside class="lesson-panel clay-card">
-            <div class="lesson-title">
-              <span class="book-badge">📖</span>
+            <div class="slide-viewer-heading">
+              <span class="book-badge">📄</span>
               <div>
-                <small>ĐANG HỌC</small>
-                <strong>Product Thinking</strong>
+                <small>SLIDE BÀI GIẢNG</small>
+                <strong id="slide-document-name">Bài giảng</strong>
+              </div>
+              <span class="approved-mini-badge">✓ Đã duyệt</span>
+            </div>
+
+            <div class="slide-canvas" id="slide-canvas" aria-live="polite">
+              <div class="slide-loading">
+                <span>✦</span>
+                <strong>Đang mở slide...</strong>
               </div>
             </div>
 
-            <div class="progress-block">
-              <div class="progress-label"><span>Tiến độ buổi 02</span><strong>72%</strong></div>
-              <div class="progress-track"><span></span></div>
-            </div>
-
-            <h3>Khám phá nhanh</h3>
-            <button class="quick-question" data-question="Tóm tắt 5 ý quan trọng nhất của buổi trước.">
-              <span class="quick-icon yellow-bg">⚡</span>
-              <span><strong>Tóm tắt buổi trước</strong><small>5 ý trọng tâm</small></span>
-              <b>›</b>
-            </button>
-            <button class="quick-question" data-question="JTBD là gì? Giải thích bằng một ví dụ dễ hiểu.">
-              <span class="quick-icon purple-bg">🎯</span>
-              <span><strong>Hiểu nhanh JTBD</strong><small>Kèm ví dụ thực tế</small></span>
-              <b>›</b>
-            </button>
-            <button class="quick-question" data-question="So sánh augment, conditional và automate. Khi nào nên dùng từng mức?">
-              <span class="quick-icon mint-bg">⚖️</span>
-              <span><strong>Chọn mức tự động</strong><small>So sánh 3 mức</small></span>
-              <b>›</b>
-            </button>
-
-            <div class="streak-card">
-              <span class="streak-flame">🔥</span>
-              <div><strong>Chuỗi 4 ngày!</strong><small>Học thêm 1 chủ đề để giữ chuỗi</small></div>
+            <div class="slide-navigation">
+              <button id="previous-slide" type="button" aria-label="Slide trước">‹</button>
+              <div>
+                <strong id="slide-page-label">Slide 1 / 1</strong>
+                <span class="slide-progress"><i id="slide-progress-bar"></i></span>
+              </div>
+              <button id="next-slide" type="button" aria-label="Slide tiếp theo">›</button>
             </div>
           </aside>
 
@@ -336,6 +356,7 @@ Công thức: động từ + đối tượng + bối cảnh. Ví dụ: “Tìm l
             </form>
           </article>
         </div>
+        </section>
       </section>
     </main>
 

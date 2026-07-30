@@ -14,6 +14,9 @@ create table if not exists public.documents (
   status text not null default 'processing'
     check (status in ('processing', 'pending_review', 'published', 'failed')),
   uploaded_by text,
+  course_id text,
+  lesson_order integer check (lesson_order is null or lesson_order > 0),
+  lesson_title text,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
@@ -24,6 +27,13 @@ alter table public.documents add column if not exists parser_name text;
 alter table public.documents add column if not exists parser_version text;
 alter table public.documents add column if not exists parse_error text;
 alter table public.documents add column if not exists parsed_at timestamptz;
+alter table public.documents add column if not exists storage_bucket text;
+alter table public.documents add column if not exists storage_path text;
+alter table public.documents add column if not exists original_file_available boolean
+  not null default false;
+alter table public.documents add column if not exists course_id text;
+alter table public.documents add column if not exists lesson_order integer;
+alter table public.documents add column if not exists lesson_title text;
 
 create table if not exists public.raw_document_chunks (
   id uuid primary key default gen_random_uuid(),
@@ -82,6 +92,34 @@ begin
 end
 $$;
 
+update public.documents d
+set
+  course_id = coalesce(d.course_id, 'default-course'),
+  lesson_order = coalesce(
+    d.lesson_order,
+    nullif(
+      substring(d.file_name from '[Dd][Aa][Yy][ _-]*([0-9]+)'),
+      ''
+    )::integer
+  ),
+  lesson_title = coalesce(
+    d.lesson_title,
+    (
+      select cd.title
+      from public.content_drafts cd
+      where cd.document_id = d.id
+      order by
+        case when cd.status = 'approved' then 0 else 1 end,
+        cd.version desc
+      limit 1
+    ),
+    regexp_replace(d.file_name, '\.pdf$', '', 'i')
+  )
+where
+  d.course_id is null
+  or d.lesson_order is null
+  or d.lesson_title is null;
+
 create table if not exists public.knowledge_chunks (
   id uuid primary key default gen_random_uuid(),
   document_id uuid not null references public.documents(id) on delete cascade,
@@ -104,6 +142,14 @@ create index if not exists idx_documents_status
 alter table public.documents add column if not exists file_hash text;
 create unique index if not exists idx_documents_file_hash_unique
   on public.documents(file_hash) where file_hash is not null;
+
+create index if not exists idx_documents_storage_path
+  on public.documents(storage_path)
+  where storage_path is not null;
+
+create index if not exists idx_documents_course_lesson
+  on public.documents(course_id, lesson_order)
+  where lesson_order is not null;
 
 create index if not exists idx_content_drafts_document
   on public.content_drafts(document_id, version desc);

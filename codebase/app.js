@@ -8,7 +8,13 @@ const state = {
   pageCount: 0,
   parser: null,
   parseStats: null,
-  backendAvailable: null
+  backendAvailable: null,
+  studentDocuments: [],
+  selectedStudentDocument: null,
+  currentSlide: 1,
+  currentPdfUrl: null,
+  slideCache: new Map(),
+  studentLibraryLoaded: false
 };
 
 const roleButtons = document.querySelectorAll(".role-button");
@@ -35,6 +41,17 @@ const chatMessages = document.querySelector("#chat-messages");
 const chatForm = document.querySelector("#chat-form");
 const chatInput = document.querySelector("#chat-input");
 const clearChatButton = document.querySelector("#clear-chat");
+const studentLibrary = document.querySelector("#student-library");
+const documentLibraryGrid = document.querySelector("#document-library-grid");
+const studentWorkspace = document.querySelector("#student-workspace");
+const backToLibraryButton = document.querySelector("#back-to-library");
+const workspaceDocumentTitle = document.querySelector("#workspace-document-title");
+const slideDocumentName = document.querySelector("#slide-document-name");
+const slideCanvas = document.querySelector("#slide-canvas");
+const previousSlideButton = document.querySelector("#previous-slide");
+const nextSlideButton = document.querySelector("#next-slide");
+const slidePageLabel = document.querySelector("#slide-page-label");
+const slideProgressBar = document.querySelector("#slide-progress-bar");
 
 const starterMessage = `
   <div class="message-row assistant-row">
@@ -46,6 +63,21 @@ const starterMessage = `
     </div>
   </div>
 `;
+
+function studentStarterMessage(document) {
+  const documentName = escapeHtml(document?.title || document?.fileName || "bài giảng này");
+  const pageCount = Number(document?.pageCount || 0);
+  return `
+    <div class="message-row assistant-row">
+      <div class="tiny-avatar">✦</div>
+      <div class="message assistant-message">
+        <p>Chào Minh Anh! 👋 Mình đã sẵn sàng hỗ trợ bạn học <strong>${documentName}</strong>.</p>
+        <p>Bạn muốn tìm hiểu nội dung nào trong bài giảng?</p>
+        <div class="source-chip">📚 Nguồn: ${pageCount ? `${pageCount} slide` : "Tài liệu đã được giảng viên duyệt"}</div>
+      </div>
+    </div>
+  `;
+}
 
 async function apiRequest(path, options = {}) {
   const isFormData = options.body instanceof FormData;
@@ -73,6 +105,259 @@ function escapeHtml(value) {
     .replaceAll(">", "&gt;")
     .replaceAll('"', "&quot;")
     .replaceAll("'", "&#039;");
+}
+
+function renderDocumentLibrary(documents) {
+  if (!documents.length) {
+    documentLibraryGrid.innerHTML = `
+      <div class="library-state">
+        <span>📭</span>
+        <strong>Chưa có bài giảng nào được phát hành</strong>
+        <small>Tài liệu sẽ xuất hiện ở đây sau khi được giảng viên duyệt.</small>
+      </div>
+    `;
+    return;
+  }
+
+  documentLibraryGrid.innerHTML = documents.map((document, index) => `
+    <button class="lecture-card" type="button" data-document-id="${escapeHtml(document.id)}">
+      <span class="lecture-card-cover">
+        <span class="pdf-badge">PDF</span>
+        <span class="published-badge">✓ ĐÃ DUYỆT</span>
+      </span>
+      <span class="lecture-card-copy">
+        <strong>${escapeHtml(document.title || document.fileName)}</strong>
+        <small>${Number(document.pageCount || 0)} slide · Bài giảng ${String(document.lessonOrder || index + 1).padStart(2, "0")}</small>
+        <span>Vào học ngay →</span>
+      </span>
+    </button>
+  `).join("");
+}
+
+async function loadStudentLibrary(force = false) {
+  if (state.studentLibraryLoaded && !force) return;
+  documentLibraryGrid.innerHTML = `
+    <div class="library-state">
+      <span class="library-loader">✦</span>
+      <strong>Đang lấy bài giảng đã duyệt...</strong>
+      <small>Spark đang mở thư viện của bạn</small>
+    </div>
+  `;
+
+  try {
+    const payload = await apiRequest("/api/student/documents");
+    state.studentDocuments = payload.documents || [];
+    state.studentLibraryLoaded = true;
+    renderDocumentLibrary(state.studentDocuments);
+  } catch (error) {
+    documentLibraryGrid.innerHTML = `
+      <div class="library-state">
+        <span>⚠️</span>
+        <strong>Chưa thể mở thư viện bài giảng</strong>
+        <small>${escapeHtml(error.message)}</small>
+        <button class="back-library-button" type="button" data-retry-library>Thử lại</button>
+      </div>
+    `;
+  }
+}
+
+function formatSlideInline(value) {
+  return escapeHtml(value)
+    .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
+    .replace(/`(.+?)`/g, "<code>$1</code>");
+}
+
+function slideMarkdownToHtml(markdown, documentTitle, pageNumber) {
+  const lines = String(markdown || "").replace(/\r/g, "").split("\n");
+  const output = [];
+  let listOpen = false;
+
+  const closeList = () => {
+    if (!listOpen) return;
+    output.push("</ul>");
+    listOpen = false;
+  };
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) {
+      closeList();
+      continue;
+    }
+    if (/^#{1,2}\s+/.test(line)) {
+      closeList();
+      output.push(`<h2>${formatSlideInline(line.replace(/^#{1,2}\s+/, ""))}</h2>`);
+    } else if (/^#{3,6}\s+/.test(line)) {
+      closeList();
+      output.push(`<h3>${formatSlideInline(line.replace(/^#{3,6}\s+/, ""))}</h3>`);
+    } else if (/^[-*•]\s+/.test(line)) {
+      if (!listOpen) {
+        output.push("<ul>");
+        listOpen = true;
+      }
+      output.push(`<li>${formatSlideInline(line.replace(/^[-*•]\s+/, ""))}</li>`);
+    } else if (/^!\[.*\]\(.+\)$/.test(line)) {
+      closeList();
+      output.push("<p><em>🖼️ Hình minh hoạ trong slide gốc</em></p>");
+    } else {
+      closeList();
+      output.push(`<p>${formatSlideInline(line)}</p>`);
+    }
+  }
+  closeList();
+
+  if (!output.length) {
+    return `
+      <div class="slide-empty">
+        <strong>Slide ${pageNumber}</strong>
+        <span>Trang này không có văn bản được parser nhận diện.</span>
+      </div>
+    `;
+  }
+
+  const hasHeading = lines.some((line) => /^#{1,6}\s+/.test(line.trim()));
+  return `
+    <div class="slide-content">
+      ${hasHeading ? "" : `<h2>${escapeHtml(documentTitle)} · Slide ${pageNumber}</h2>`}
+      ${output.join("")}
+    </div>
+  `;
+}
+
+function updateSlideNavigation() {
+  const pageCount = Math.max(1, Number(state.selectedStudentDocument?.pageCount || 1));
+  slidePageLabel.textContent = `Slide ${state.currentSlide} / ${pageCount}`;
+  slideProgressBar.style.width = `${(state.currentSlide / pageCount) * 100}%`;
+  previousSlideButton.disabled = state.currentSlide <= 1;
+  nextSlideButton.disabled = state.currentSlide >= pageCount;
+}
+
+function renderPdfPage(pageNumber) {
+  if (!state.currentPdfUrl || !state.selectedStudentDocument) return;
+  const pageCount = Math.max(
+    1,
+    Number(state.selectedStudentDocument.pageCount || 1)
+  );
+  state.currentSlide = Math.min(
+    pageCount,
+    Math.max(1, Number(pageNumber || 1))
+  );
+  const viewerUrl =
+    `${state.currentPdfUrl}#page=${state.currentSlide}&view=FitH&toolbar=0`;
+  slideCanvas.innerHTML = `
+    <iframe
+      class="pdf-frame"
+      src="${escapeHtml(viewerUrl)}"
+      title="${escapeHtml(state.selectedStudentDocument.title || "Slide bài giảng")} · Slide ${state.currentSlide}">
+    </iframe>
+  `;
+  updateSlideNavigation();
+}
+
+async function loadSlide(pageNumber) {
+  const document = state.selectedStudentDocument;
+  if (!document) return;
+
+  const pageCount = Math.max(1, Number(document.pageCount || 1));
+  const targetPage = Math.min(pageCount, Math.max(1, Number(pageNumber || 1)));
+  state.currentSlide = targetPage;
+  updateSlideNavigation();
+  const cacheKey = `${document.id}:${targetPage}`;
+  const cachedSlide = state.slideCache.get(cacheKey);
+  if (cachedSlide) {
+    slideCanvas.innerHTML = slideMarkdownToHtml(
+      cachedSlide.markdown,
+      document.title || document.fileName,
+      targetPage
+    );
+    return;
+  }
+
+  slideCanvas.innerHTML = `
+    <div class="slide-loading">
+      <span>✦</span>
+      <strong>Đang mở slide ${targetPage}...</strong>
+    </div>
+  `;
+  previousSlideButton.disabled = true;
+  nextSlideButton.disabled = true;
+
+  try {
+    const payload = await apiRequest(
+      `/api/student/documents/${encodeURIComponent(document.id)}/slides/${targetPage}`
+    );
+    state.slideCache.set(cacheKey, payload.slide);
+    slideCanvas.innerHTML = slideMarkdownToHtml(
+      payload.slide.markdown,
+      document.title || document.fileName,
+      targetPage
+    );
+  } catch (error) {
+    slideCanvas.innerHTML = `
+      <div class="slide-empty">
+        <strong>Không thể tải slide ${targetPage}</strong>
+        <span>${escapeHtml(error.message)}</span>
+      </div>
+    `;
+  } finally {
+    updateSlideNavigation();
+  }
+}
+
+async function loadStudentDocumentViewer(document) {
+  state.currentPdfUrl = null;
+  if (!document.originalFileAvailable) {
+    await loadSlide(1);
+    return;
+  }
+
+  slideCanvas.innerHTML = `
+    <div class="slide-loading">
+      <span>✦</span>
+      <strong>Đang mở PDF gốc...</strong>
+    </div>
+  `;
+  previousSlideButton.disabled = true;
+  nextSlideButton.disabled = true;
+
+  try {
+    const payload = await apiRequest(
+      `/api/student/documents/${encodeURIComponent(document.id)}/pdf-url`
+    );
+    state.currentPdfUrl = payload.pdfUrl;
+    renderPdfPage(1);
+  } catch (error) {
+    console.warn("Không thể mở PDF gốc, dùng nội dung đã parse:", error.message);
+    await loadSlide(1);
+  }
+}
+
+function showStudentSlide(pageNumber) {
+  if (state.currentPdfUrl) {
+    renderPdfPage(pageNumber);
+  } else {
+    loadSlide(pageNumber);
+  }
+}
+
+function openStudentDocument(document) {
+  state.selectedStudentDocument = document;
+  state.currentSlide = 1;
+  workspaceDocumentTitle.textContent = document.title || document.fileName;
+  slideDocumentName.textContent = document.fileName;
+  studentLibrary.classList.add("hidden");
+  studentWorkspace.classList.remove("hidden");
+  chatMessages.innerHTML = studentStarterMessage(document);
+  loadStudentDocumentViewer(document);
+  window.scrollTo({ top: 0, behavior: "smooth" });
+}
+
+function showStudentLibrary() {
+  studentWorkspace.classList.add("hidden");
+  studentLibrary.classList.remove("hidden");
+  state.selectedStudentDocument = null;
+  state.currentPdfUrl = null;
+  window.scrollTo({ top: 0, behavior: "smooth" });
 }
 
 function currentDraftPayload() {
@@ -413,7 +698,12 @@ function addThinking() {
 
 function addTrace(chatResponse) {
   const sourceCount = chatResponse.sources?.length || 0;
-  const usesLlm = chatResponse.mode === "database+llm";
+  const usesQuiz = chatResponse.mode === "structured-quiz";
+  const usesLlm = chatResponse.mode === "database+llm" || usesQuiz;
+  const usesApprovedDraft = chatResponse.mode === "content-draft-summary";
+  const contextLabel = chatResponse.context?.documentName
+    ? `${chatResponse.context.documentName} · slide ${chatResponse.context.currentSlide}`
+    : null;
   const providerLabel = chatResponse.llm?.provider === "openrouter"
     ? "OpenRouter · Nemotron"
     : chatResponse.llm?.provider === "gemini"
@@ -421,12 +711,23 @@ function addTrace(chatResponse) {
       : "LLM";
   const retrievalLabel = chatResponse.cache?.answerHit
     ? "Cache tức thì"
+    : usesApprovedDraft
+      ? "Content draft đã duyệt"
     : `Supabase ${Math.round(Number(chatResponse.timing?.retrievalMs || 0))}ms`;
   const trace = document.createElement("div");
   trace.className = "retrieval-trace";
   trace.innerHTML = `
-    <strong>${usesLlm ? "🧠 Tổng hợp từ dữ liệu đã duyệt" : "🔎 Truy xuất kho kiến thức"}</strong>
+    <strong>${
+      usesApprovedDraft
+        ? "📘 Tóm tắt bài giảng đã được duyệt"
+        : usesQuiz
+          ? "🧩 Quiz tạo từ nội dung đã duyệt"
+        : usesLlm
+          ? "🧠 Tổng hợp từ dữ liệu đã duyệt"
+          : "🔎 Truy xuất kho kiến thức"
+    }</strong>
     <div class="trace-steps">
+      ${contextLabel ? `<span>Đã xác định ${escapeHtml(contextLabel)}</span><b>→</b>` : ""}
       <span>${retrievalLabel}</span><b>→</b><span>${sourceCount} nguồn phù hợp</span>
       ${usesLlm ? `<b>→</b><span>${providerLabel} tổng hợp có ràng buộc nguồn</span>` : ""}
       <b>→</b><span>Câu trả lời có nguồn</span>
@@ -447,23 +748,123 @@ function addAssistantMessage(chatResponse) {
   const warningHtml = chatResponse.warning
     ? `<p><small>⚠️ ${escapeHtml(chatResponse.warning)}</small></p>`
     : "";
+  const difficultyLabels = {
+    easy: "Dễ",
+    medium: "Trung bình",
+    hard: "Khó"
+  };
+  const quizHtml = chatResponse.quiz?.questions?.length
+    ? `
+      <div class="quiz-shell" data-quiz>
+        <div class="quiz-heading">
+          <div>
+            <span>QUIZ TƯƠNG TÁC</span>
+            <strong>${escapeHtml(chatResponse.quiz.title || "Quiz bài giảng")}</strong>
+          </div>
+          <b>${escapeHtml(difficultyLabels[chatResponse.quiz.difficulty] || "Trung bình")}</b>
+        </div>
+        ${chatResponse.quiz.questions.map((item, questionIndex) => `
+          <section
+            class="quiz-question-card"
+            data-quiz-question
+            data-correct-index="${Number(item.correctOptionIndex)}">
+            <div class="quiz-question-title">
+              <span>${questionIndex + 1}</span>
+              <strong>${escapeHtml(item.question)}</strong>
+            </div>
+            <div class="quiz-options">
+              ${item.options.map((option, optionIndex) => `
+                <button
+                  type="button"
+                  data-quiz-option
+                  data-option-index="${optionIndex}">
+                  <i>${String.fromCharCode(65 + optionIndex)}</i>
+                  <span>${escapeHtml(option)}</span>
+                </button>
+              `).join("")}
+            </div>
+            <div class="quiz-feedback hidden" data-quiz-feedback>
+              <strong data-feedback-title></strong>
+              <p>${escapeHtml(item.explanation || "Hãy đối chiếu lại nội dung bài giảng.")}</p>
+              ${item.sourceSlides?.length
+                ? `<small>📎 Slide ${item.sourceSlides.map(Number).join(", ")}</small>`
+                : ""}
+            </div>
+          </section>
+        `).join("")}
+        <div class="quiz-score" data-quiz-score>Đã trả lời 0/${chatResponse.quiz.questions.length}</div>
+      </div>
+    `
+    : "";
   const row = document.createElement("div");
   row.className = "message-row assistant-row";
+  if (chatResponse.quiz?.questions?.length) {
+    row.classList.add("quiz-message-row");
+  }
   row.innerHTML = `
     <div class="tiny-avatar">✦</div>
     <div class="message assistant-message">
       <p>${escapeHtml(chatResponse.answer).replaceAll("\n", "<br>")}</p>
       ${warningHtml}
+      ${quizHtml}
       ${sourceHtml}
     </div>
   `;
   chatMessages.appendChild(row);
 }
 
+chatMessages.addEventListener("click", (event) => {
+  const optionButton = event.target.closest("[data-quiz-option]");
+  if (!optionButton || optionButton.disabled) return;
+
+  const questionCard = optionButton.closest("[data-quiz-question]");
+  const quizShell = optionButton.closest("[data-quiz]");
+  const selectedIndex = Number(optionButton.dataset.optionIndex);
+  const correctIndex = Number(questionCard.dataset.correctIndex);
+  const isCorrect = selectedIndex === correctIndex;
+  const optionButtons = [...questionCard.querySelectorAll("[data-quiz-option]")];
+
+  optionButtons.forEach((button) => {
+    button.disabled = true;
+    const optionIndex = Number(button.dataset.optionIndex);
+    if (optionIndex === correctIndex) button.classList.add("correct");
+    if (optionIndex === selectedIndex && !isCorrect) button.classList.add("incorrect");
+  });
+  questionCard.dataset.answered = "true";
+  questionCard.dataset.correct = String(isCorrect);
+
+  const feedback = questionCard.querySelector("[data-quiz-feedback]");
+  const feedbackTitle = questionCard.querySelector("[data-feedback-title]");
+  feedback.classList.remove("hidden");
+  feedback.classList.toggle("correct-feedback", isCorrect);
+  feedbackTitle.textContent = isCorrect
+    ? "Chính xác! 🎉"
+    : `Chưa đúng — đáp án là ${String.fromCharCode(65 + correctIndex)}.`;
+
+  const questionCards = [...quizShell.querySelectorAll("[data-quiz-question]")];
+  const answered = questionCards.filter(
+    (card) => card.dataset.answered === "true"
+  );
+  const correct = answered.filter((card) => card.dataset.correct === "true");
+  const score = quizShell.querySelector("[data-quiz-score]");
+  score.textContent = answered.length === questionCards.length
+    ? `Hoàn thành · ${correct.length}/${questionCards.length} câu đúng`
+    : `Đã trả lời ${answered.length}/${questionCards.length} · Đúng ${correct.length}`;
+});
+
 async function requestChatAnswer(question) {
+  const document = state.selectedStudentDocument;
+  if (!document) {
+    throw new Error("Hãy chọn một bài giảng trước khi đặt câu hỏi.");
+  }
   return apiRequest("/api/chat", {
     method: "POST",
-    body: JSON.stringify({ question })
+    body: JSON.stringify({
+      question,
+      documentId: document.id,
+      documentName: document.fileName,
+      currentSlide: state.currentSlide
+    })
   });
 }
 
@@ -523,7 +924,33 @@ chatInput.addEventListener("keydown", (event) => {
 });
 
 clearChatButton.addEventListener("click", () => {
-  chatMessages.innerHTML = starterMessage;
+  chatMessages.innerHTML = state.selectedStudentDocument
+    ? studentStarterMessage(state.selectedStudentDocument)
+    : starterMessage;
+});
+
+documentLibraryGrid.addEventListener("click", (event) => {
+  const retryButton = event.target.closest("[data-retry-library]");
+  if (retryButton) {
+    loadStudentLibrary(true);
+    return;
+  }
+
+  const documentCard = event.target.closest("[data-document-id]");
+  if (!documentCard) return;
+  const document = state.studentDocuments.find(
+    (item) => item.id === documentCard.dataset.documentId
+  );
+  if (document) openStudentDocument(document);
+});
+
+backToLibraryButton.addEventListener("click", showStudentLibrary);
+previousSlideButton.addEventListener("click", () => {
+  if (state.currentSlide > 1) showStudentSlide(state.currentSlide - 1);
+});
+nextSlideButton.addEventListener("click", () => {
+  const pageCount = Number(state.selectedStudentDocument?.pageCount || 1);
+  if (state.currentSlide < pageCount) showStudentSlide(state.currentSlide + 1);
 });
 
 const previewParams = new URLSearchParams(window.location.search);
@@ -537,3 +964,5 @@ if (previewParams.get("stage") === "review") {
   setSelectedFile(null);
   setTimeout(runPipeline, 150);
 }
+
+loadStudentLibrary();

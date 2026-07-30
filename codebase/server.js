@@ -3,6 +3,7 @@ const crypto = require("node:crypto");
 const express = require("express");
 const multer = require("multer");
 const JSZip = require("jszip");
+const { createClient } = require("@supabase/supabase-js");
 const { preferIpv4ForSupabasePooler } = require("./supabase-dns");
 
 preferIpv4ForSupabasePooler();
@@ -13,6 +14,10 @@ require("dotenv").config({ path: path.join(__dirname, ".env") });
 const app = express();
 const port = Number(process.env.PORT || 3000);
 const databaseUrl = process.env.DATABASE_URL;
+const supabaseSecretKey =
+  process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY;
+const supabaseStorageBucket =
+  process.env.SUPABASE_STORAGE_BUCKET || "lecture-pdfs";
 const openRouterApiKey = process.env.OPENROUTER_API_KEY;
 const openRouterModel =
   process.env.OPENROUTER_MODEL || "nvidia/nemotron-3-ultra-550b-a55b:free";
@@ -47,6 +52,36 @@ if (!databaseUrl) {
   console.error("Thiếu DATABASE_URL. Hãy copy .env.example thành .env và điền Supabase connection string.");
   process.exit(1);
 }
+
+function inferSupabaseUrl(connectionString) {
+  try {
+    const parsed = new URL(connectionString);
+    const directHostMatch = parsed.hostname.match(
+      /^db\.([a-z0-9]+)\.supabase\.co$/i
+    );
+    const poolerUserMatch = decodeURIComponent(parsed.username).match(
+      /^postgres\.([a-z0-9]+)$/i
+    );
+    const projectRef = directHostMatch?.[1] || poolerUserMatch?.[1];
+    return projectRef ? `https://${projectRef}.supabase.co` : null;
+  } catch {
+    return null;
+  }
+}
+
+const supabaseUrl =
+  String(process.env.SUPABASE_URL || "").replace(/\/+$/, "") ||
+  inferSupabaseUrl(databaseUrl);
+const supabaseStorage =
+  supabaseUrl && supabaseSecretKey
+    ? createClient(supabaseUrl, supabaseSecretKey, {
+        auth: {
+          persistSession: false,
+          autoRefreshToken: false,
+          detectSessionInUrl: false
+        }
+      })
+    : null;
 
 const pool = new Pool({
   connectionString: databaseUrl,
@@ -169,9 +204,68 @@ function clampNumber(value, minimum, maximum, fallback) {
   return Math.min(maximum, Math.max(minimum, parsed));
 }
 
+function inferLessonMetadata(fileName, input = {}) {
+  const baseName = path.basename(String(fileName || ""), path.extname(fileName || ""));
+  const inferredOrder = baseName.match(/day[ _-]*(\d+)/i)?.[1];
+  const requestedOrder = Number(input.lessonOrder);
+  return {
+    courseId: String(input.courseId || "default-course").trim().slice(0, 200),
+    lessonOrder: Number.isInteger(requestedOrder) && requestedOrder > 0
+      ? requestedOrder
+      : inferredOrder
+        ? Number(inferredOrder)
+        : null,
+    lessonTitle: String(input.lessonTitle || baseName).trim().slice(0, 500)
+  };
+}
+
 function asyncRoute(handler) {
   return (request, response, next) => {
     Promise.resolve(handler(request, response, next)).catch(next);
+  };
+}
+
+function requireSupabaseStorage() {
+  if (supabaseStorage) return supabaseStorage;
+  const error = new Error(
+    "Supabase Storage chưa được cấu hình. Hãy thêm SUPABASE_URL và " +
+    "SUPABASE_SECRET_KEY vào codebase/.env."
+  );
+  error.status = 503;
+  throw error;
+}
+
+async function uploadOriginalPdf(documentId, fileHash, file) {
+  const storage = requireSupabaseStorage();
+  const storagePath = `documents/${documentId}/${fileHash}.pdf`;
+  const { error: uploadError } = await storage.storage
+    .from(supabaseStorageBucket)
+    .upload(storagePath, file.buffer, {
+      contentType: "application/pdf",
+      cacheControl: "3600",
+      upsert: true
+    });
+
+  if (uploadError) {
+    const error = new Error(
+      `Không thể lưu PDF vào Supabase Storage: ${uploadError.message}`
+    );
+    error.status = 502;
+    throw error;
+  }
+
+  await pool.query(
+    `update public.documents
+     set storage_bucket = $2,
+         storage_path = $3,
+         original_file_available = true
+     where id = $1`,
+    [documentId, supabaseStorageBucket, storagePath]
+  );
+
+  return {
+    bucket: supabaseStorageBucket,
+    path: storagePath
   };
 }
 
@@ -577,6 +671,12 @@ function normalizeCacheKey(value) {
   return String(value).trim().toLocaleLowerCase("vi").replace(/\s+/g, " ");
 }
 
+function cleanChatAnswer(value) {
+  return String(value || "")
+    .replace(/\\?\*\\?\*/g, "")
+    .trim();
+}
+
 function getCached(cache, key, ttlMs) {
   const entry = cache.get(key);
   if (!entry) return null;
@@ -618,9 +718,308 @@ function isDifficultQuestion(question) {
   );
 }
 
-async function searchApprovedKnowledge(question, limit = 5) {
+function isDocumentSummaryQuestion(question) {
+  const normalized = normalizeCacheKey(question);
+  const asksForSummary =
+    /(tóm tắt|tổng quan|ý chính|điểm chính|trọng tâm|khái quát)/i.test(
+      normalized
+    );
+  const refersToWholeDocument =
+    /(toàn bộ|cả bài|bài giảng|tài liệu|bài học|nội dung bài|slide bài|buổi)/i.test(
+      normalized
+    );
+  const refersToOneSlide =
+    /(?:slide|trang)\s*(?:số\s*)?\d+/i.test(normalized) ||
+    /(?:slide|trang)\s+(?:này|hiện tại|đang xem)/i.test(normalized);
+  return asksForSummary && refersToWholeDocument && !refersToOneSlide;
+}
+
+async function getApprovedDocumentSummary(documentId) {
+  const result = await pool.query(
+    `select
+       cd.title,
+       cd.summary,
+       cd.citations,
+       cd.confidence,
+       cd.reviewed_by,
+       d.file_name
+     from public.content_drafts cd
+     join public.documents d on d.id = cd.document_id
+     where cd.document_id = $1
+       and cd.status = 'approved'
+       and d.status = 'published'
+     order by cd.version desc
+     limit 1`,
+    [documentId]
+  );
+  return result.rows[0] || null;
+}
+
+function detectLessonReference(question) {
+  const normalized = normalizeCacheKey(question);
+  const explicitLesson = normalized.match(
+    /(?:buổi(?:\s+học)?|bài(?:\s+học)?)\s*(?:số\s*)?(\d{1,3})/i
+  );
+  if (explicitLesson) {
+    return { type: "specific", lessonOrder: Number(explicitLesson[1]) };
+  }
+  if (
+    /(?:buổi|bài(?:\s+học)?|bài giảng)\s+(?:học\s+)?(?:trước|trước đó)/i
+      .test(normalized)
+  ) {
+    return { type: "previous", offset: -1 };
+  }
+  if (
+    /(?:buổi|bài(?:\s+học)?|bài giảng)\s+(?:học\s+)?(?:sau|tiếp theo|kế tiếp)/i
+      .test(normalized)
+  ) {
+    return { type: "next", offset: 1 };
+  }
+  return null;
+}
+
+async function resolveLessonReference(currentDocumentId, question) {
+  const reference = detectLessonReference(question);
+  if (!reference) return null;
+
+  const currentResult = await pool.query(
+    `select
+       id,
+       file_name,
+       coalesce(course_id, 'default-course') as course_id,
+       lesson_order,
+       coalesce(lesson_title, file_name) as lesson_title
+     from public.documents
+     where id = $1
+       and status = 'published'`,
+    [currentDocumentId]
+  );
+  if (!currentResult.rowCount) return { reference, current: null, target: null };
+
+  const current = currentResult.rows[0];
+  const targetOrder = reference.type === "specific"
+    ? reference.lessonOrder
+    : Number(current.lesson_order || 0) + reference.offset;
+  if (!Number.isInteger(targetOrder) || targetOrder < 1) {
+    return { reference, current, target: null, targetOrder };
+  }
+
+  const targetResult = await pool.query(
+    `select
+       id,
+       file_name,
+       coalesce(course_id, 'default-course') as course_id,
+       lesson_order,
+       coalesce(lesson_title, file_name) as lesson_title,
+       page_count
+     from public.documents
+     where coalesce(course_id, 'default-course') = $1
+       and lesson_order = $2
+       and status = 'published'
+     order by updated_at desc
+     limit 1`,
+    [current.course_id, targetOrder]
+  );
+
+  return {
+    reference,
+    current,
+    target: targetResult.rows[0] || null,
+    targetOrder
+  };
+}
+
+function isQuizQuestion(question) {
+  return /(quiz|trắc nghiệm|câu hỏi kiểm tra|kiểm tra kiến thức|bài kiểm tra)/i
+    .test(normalizeCacheKey(question));
+}
+
+function isLessonOverviewQuestion(question) {
+  return /(học gì|nói về gì|có gì|nội dung|chuẩn bị|định hướng|tổng quan|tóm tắt|ý chính|trọng tâm)/i
+    .test(normalizeCacheKey(question));
+}
+
+function getQuizConfig(question) {
+  const normalized = normalizeCacheKey(question);
+  const vietnameseCounts = {
+    một: 1,
+    hai: 2,
+    ba: 3,
+    bốn: 4,
+    năm: 5,
+    sáu: 6,
+    bảy: 7,
+    tám: 8,
+    chín: 9,
+    mười: 10
+  };
+  const wordCount = normalized.match(
+    /(một|hai|ba|bốn|năm|sáu|bảy|tám|chín|mười)\s+câu/i
+  )?.[1];
+  const requestedCount = Number(
+    normalized.match(/(\d{1,2})\s*câu/)?.[1] ||
+    normalized.match(/(?:quiz|trắc nghiệm)\s*(\d{1,2})/)?.[1] ||
+    vietnameseCounts[wordCount] ||
+    5
+  );
+  const difficulty = /(khó|nâng cao|thử thách)/i.test(normalized)
+    ? "hard"
+    : /(dễ|cơ bản)/i.test(normalized)
+      ? "easy"
+      : "medium";
+  const topicMatch = normalized.match(
+    /(?:về|chủ đề|phần)\s+(.+?)(?:\s+(?:trong|của)\s+(?:bài|buổi|tài liệu)|$)/i
+  );
+  return {
+    count: Math.trunc(clampNumber(requestedCount, 1, 10, 5)),
+    difficulty,
+    topic: topicMatch?.[1]?.trim() || null
+  };
+}
+
+async function getRepresentativeKnowledgeChunks(documentId, limit = 12) {
+  const result = await pool.query(
+    `with bucketed as (
+       select
+         kc.id,
+         kc.document_id,
+         kc.title,
+         kc.content,
+         kc.citation,
+         kc.approved_by,
+         kc.created_at,
+         kc.chunk_index,
+         d.file_name,
+         ntile($2::int) over (order by kc.chunk_index) as bucket
+       from public.knowledge_chunks kc
+       join public.documents d on d.id = kc.document_id
+       where kc.document_id = $1
+         and d.status = 'published'
+     )
+     select distinct on (bucket)
+       id,
+       document_id,
+       title,
+       content,
+       citation,
+       approved_by,
+       created_at,
+       file_name,
+       1::int as lexical_matches
+     from bucketed
+     order by bucket, chunk_index`,
+    [documentId, limit]
+  );
+  result.rows.searchMeta = {
+    cacheHit: false,
+    strategy: "representative-approved-slides"
+  };
+  return result.rows;
+}
+
+function extractRequestedSlideNumbers(question, currentSlide = null) {
+  const normalized = String(question || "").toLocaleLowerCase("vi");
+  const pages = new Set();
+  const rangePattern =
+    /(?:slide|trang)\s*(?:số\s*)?(\d{1,4})\s*(?:-|–|—|đến|tới)\s*(\d{1,4})/giu;
+  for (const match of normalized.matchAll(rangePattern)) {
+    const start = Number(match[1]);
+    const end = Number(match[2]);
+    if (start < 1 || end < start || end - start > 9) continue;
+    for (let page = start; page <= end; page += 1) pages.add(page);
+  }
+
+  const pagePattern = /(?:slide|trang)\s*(?:số\s*)?(\d{1,4})/giu;
+  for (const match of normalized.matchAll(pagePattern)) {
+    const page = Number(match[1]);
+    if (page > 0) pages.add(page);
+  }
+
+  if (
+    !pages.size &&
+    Number(currentSlide) > 0 &&
+    /(?:slide|trang)\s+(?:này|hiện tại|đang xem)/iu.test(normalized)
+  ) {
+    pages.add(Number(currentSlide));
+  }
+  return [...pages].slice(0, 10);
+}
+
+async function getApprovedSlideChunks(documentId, pageNumbers) {
+  if (!pageNumbers.length) return [];
+  const result = await pool.query(
+    `select
+       kc.id,
+       kc.document_id,
+       kc.title,
+       kc.content,
+       kc.citation,
+       kc.approved_by,
+       kc.created_at,
+       d.file_name,
+       1::int as lexical_matches
+     from public.knowledge_chunks kc
+     join public.documents d on d.id = kc.document_id
+     where kc.document_id = $1
+       and d.status = 'published'
+       and exists (
+         select 1
+         from jsonb_array_elements_text(
+           coalesce(kc.citation->'items', '[]'::jsonb)
+         ) cited_page(value)
+         where cited_page.value::int = any($2::int[])
+       )
+     order by kc.chunk_index
+     limit 50`,
+    [documentId, pageNumbers]
+  );
+
+  if (result.rowCount) {
+    result.rows.searchMeta = {
+      cacheHit: false,
+      strategy: "explicit-approved-slide",
+      requestedSlides: pageNumbers
+    };
+    return result.rows;
+  }
+
+  const rawResult = await pool.query(
+    `select
+       rdc.id,
+       rdc.document_id,
+       concat('Slide ', rdc.page_number) as title,
+       rdc.markdown as content,
+       jsonb_build_object(
+         'items', jsonb_build_array(rdc.page_number),
+         'pageStart', rdc.page_number,
+         'pageEnd', rdc.page_number,
+         'parser', rdc.parser_name
+       ) as citation,
+       null::text as approved_by,
+       rdc.created_at,
+       d.file_name,
+       1::int as lexical_matches
+     from public.raw_document_chunks rdc
+     join public.documents d on d.id = rdc.document_id
+     where rdc.document_id = $1
+       and d.status = 'published'
+       and rdc.page_number = any($2::int[])
+     order by rdc.page_number, rdc.chunk_index
+     limit 50`,
+    [documentId, pageNumbers]
+  );
+  rawResult.rows.searchMeta = {
+    cacheHit: false,
+    strategy: "explicit-raw-slide-fallback",
+    requestedSlides: pageNumbers
+  };
+  return rawResult.rows;
+}
+
+async function searchApprovedKnowledge(question, limit = 5, documentId = null) {
   const started = performance.now();
-  const cacheKey = `${limit}:${normalizeCacheKey(question)}`;
+  const cacheKey =
+    `${documentId || "all-documents"}:${limit}:${normalizeCacheKey(question)}`;
   const cached = getCached(searchCache, cacheKey, searchCacheTtlMs);
   if (cached) {
     const rows = cached.rows.map((row) => ({ ...row }));
@@ -661,9 +1060,10 @@ async function searchApprovedKnowledge(question, limit = 5) {
        from public.knowledge_chunks kc
        join public.documents d on d.id = kc.document_id
        where d.status = 'published'
+         and ($2::uuid is null or kc.document_id = $2)
        order by kc.created_at desc
        limit $1`,
-      [limit]
+      [limit, documentId]
     );
     setCached(searchCache, cacheKey, {
       rows: latest.rows,
@@ -708,6 +1108,7 @@ async function searchApprovedKnowledge(question, limit = 5) {
        join public.documents d on d.id = kc.document_id
        cross join query
        where d.status = 'published'
+         and ($5::uuid is null or kc.document_id = $5)
          and kc.search_vector @@ query.value
        order by fts_rank desc
        limit $4
@@ -739,7 +1140,7 @@ async function searchApprovedKnowledge(question, limit = 5) {
      order by score.lexical_matches desc, candidates.fts_rank desc,
               candidates.created_at desc
      limit $2`,
-      [uniqueTerms, limit, ftsQuery, candidateLimit]
+      [uniqueTerms, limit, ftsQuery, candidateLimit, documentId]
     );
   } catch (error) {
     console.warn("GIN retrieval failed, using lexical fallback:", error.message);
@@ -775,6 +1176,7 @@ async function searchApprovedKnowledge(question, limit = 5) {
        join public.documents d on d.id = kc.document_id
        cross join terms
        where d.status = 'published'
+         and ($3::uuid is null or kc.document_id = $3)
        group by kc.id, d.file_name
        having sum(
          (
@@ -784,7 +1186,7 @@ async function searchApprovedKnowledge(question, limit = 5) {
        ) > 0
        order by lexical_matches desc, kc.created_at desc
        limit $2`,
-      [uniqueTerms, limit]
+      [uniqueTerms, limit, documentId]
     );
     if (strategy === "gin+lexical-rerank") {
       strategy = "lexical-fallback";
@@ -800,7 +1202,7 @@ async function searchApprovedKnowledge(question, limit = 5) {
   return result.rows;
 }
 
-async function synthesizeGroundedAnswer(question, chunks) {
+async function synthesizeGroundedAnswer(question, chunks, learningContext = {}) {
   const sources = chunks.map((chunk, index) => {
     const citation = chunk.citation || {};
     const pages = Array.isArray(citation.items) ? citation.items.join(", ") : "";
@@ -813,9 +1215,26 @@ async function synthesizeGroundedAnswer(question, chunks) {
     ].filter(Boolean).join("\n");
   }).join("\n\n");
 
-  const prompt = `Bạn là chatbot học tập. Chỉ trả lời dựa trên APPROVED SOURCES bên dưới.
+  const documentName =
+    String(learningContext.documentName || chunks[0]?.file_name || "").trim();
+  const currentSlide = Number(learningContext.currentSlide || 0);
+  const prompt = `Bạn là chatbot học tập. Học viên đang học đúng một bộ slide.
+
+LEARNING CONTEXT:
+- Tài liệu đang mở: ${documentName || "Không xác định"}
+${currentSlide > 0 ? `- Slide đang hiển thị trên màn hình: ${currentSlide}` : ""}
+
+Trước khi viết câu trả lời, hãy tự xác định:
+1. Đây là bộ slide/bài giảng nào dựa trên tên tài liệu và APPROVED SOURCES.
+2. Những slide/trang nguồn nào thực sự liên quan đến câu hỏi.
+3. Chỉ sau khi xác định đúng ngữ cảnh mới tổng hợp câu trả lời.
+
+Chỉ trả lời dựa trên APPROVED SOURCES của tài liệu đang mở bên dưới.
 Không dùng kiến thức ngoài nguồn. Nếu nguồn chưa đủ, hãy nói rõ phần nào chưa đủ.
+Không lấy hoặc suy diễn nội dung từ một bài giảng khác.
+Slide đang hiển thị chỉ là ngữ cảnh hỗ trợ; vẫn tìm đúng slide nguồn trong toàn bộ tài liệu.
 Trong câu trả lời, không nhắc các mã kỹ thuật như "SOURCE 1"; hãy gọi tên tài liệu hoặc chủ đề.
+Chỉ dùng văn bản thuần. Tuyệt đối không dùng Markdown để nhấn mạnh và không được tạo ký tự **.
 Phải trả lời trực tiếp đúng trọng tâm câu hỏi, không chép lại phần tổng quan của cả bài:
 - Câu hỏi "là gì/khái niệm": nêu định nghĩa và chức năng liên quan trong 2-5 câu.
 - Câu hỏi "lịch sử": chỉ trình bày quá trình phát triển theo thứ tự thời gian.
@@ -849,9 +1268,118 @@ ${sources.slice(0, 80_000)}`;
     throw error;
   }
   return {
-    answer: String(result.answer).trim(),
+    answer: cleanChatAnswer(result.answer),
     usedSources: usedSources.length ? usedSources : [1],
     confidence: clampNumber(result.confidence, 0, 1, 0),
+    llm: {
+      provider: completion.provider,
+      model: completion.model
+    }
+  };
+}
+
+async function synthesizeStructuredQuiz(chunks, config, learningContext = {}) {
+  const sources = chunks.map((chunk, index) => {
+    const pages = Array.isArray(chunk.citation?.items)
+      ? chunk.citation.items.join(", ")
+      : "";
+    return [
+      `[SOURCE ${index + 1}]`,
+      `Tài liệu: ${chunk.file_name}`,
+      pages ? `Slide: ${pages}` : "",
+      `Tiêu đề: ${chunk.title}`,
+      `Nội dung: ${chunk.content}`
+    ].filter(Boolean).join("\n");
+  }).join("\n\n");
+  const difficultyLabel = {
+    easy: "dễ",
+    medium: "trung bình",
+    hard: "khó"
+  }[config.difficulty] || "trung bình";
+
+  const prompt = `Bạn là hệ thống tạo quiz học tập có căn cứ nguồn.
+Tài liệu: ${learningContext.documentName || chunks[0]?.file_name || "Không xác định"}
+Số câu: ${config.count}
+Độ khó: ${difficultyLabel}
+${config.topic ? `Chủ đề người học yêu cầu: ${config.topic}` : "Phạm vi: toàn bộ bài giảng"}
+
+Chỉ dùng APPROVED SOURCES bên dưới. Không dùng kiến thức bên ngoài.
+Mỗi câu phải có đúng 4 lựa chọn, đúng 1 đáp án và giải thích ngắn gọn.
+source_slides phải chứa số slide thực sự hỗ trợ đáp án.
+Không dùng Markdown, không dùng ký tự **.
+Không tạo câu hỏi mẹo hoặc câu hỏi mà nguồn không đủ để xác định đáp án.
+
+Trả về đúng một JSON object:
+{
+  "title": "tên quiz ngắn gọn",
+  "questions": [
+    {
+      "question": "nội dung câu hỏi",
+      "options": ["lựa chọn A", "lựa chọn B", "lựa chọn C", "lựa chọn D"],
+      "correct_option_index": 0,
+      "explanation": "giải thích vì sao đáp án đúng",
+      "source_slides": [1]
+    }
+  ]
+}
+
+APPROVED SOURCES:
+${sources.slice(0, 80_000)}`;
+  const completion = await callLlmJson(prompt, {
+    timeoutMs: 120_000,
+    validate: (result) =>
+      Array.isArray(result?.questions) && result.questions.length > 0
+  });
+
+  const questions = completion.data.questions
+    .slice(0, config.count)
+    .map((item, index) => {
+      const options = Array.isArray(item?.options)
+        ? item.options.slice(0, 4).map(cleanChatAnswer)
+        : [];
+      const correctOptionIndex = Number(
+        item?.correct_option_index ?? item?.correctOptionIndex
+      );
+      if (
+        !cleanChatAnswer(item?.question) ||
+        options.length !== 4 ||
+        options.some((option) => !option) ||
+        !Number.isInteger(correctOptionIndex) ||
+        correctOptionIndex < 0 ||
+        correctOptionIndex > 3
+      ) {
+        return null;
+      }
+      const sourceSlides = Array.isArray(item?.source_slides)
+        ? [...new Set(
+            item.source_slides
+              .map(Number)
+              .filter((page) => Number.isInteger(page) && page > 0)
+          )]
+        : [];
+      return {
+        id: index + 1,
+        question: cleanChatAnswer(item.question),
+        options,
+        correctOptionIndex,
+        explanation: cleanChatAnswer(item.explanation),
+        sourceSlides
+      };
+    })
+    .filter(Boolean);
+
+  if (!questions.length) {
+    const error = new Error("LLM không tạo được câu hỏi quiz hợp lệ.");
+    error.status = 502;
+    throw error;
+  }
+
+  return {
+    quiz: {
+      title: cleanChatAnswer(completion.data.title) || "Quiz bài giảng",
+      difficulty: config.difficulty,
+      questions
+    },
     llm: {
       provider: completion.provider,
       model: completion.model
@@ -875,6 +1403,10 @@ app.get("/api/health", asyncRoute(async (_request, response) => {
     ok: true,
     databaseTime: result.rows[0].database_time,
     parser,
+    storage: {
+      configured: Boolean(supabaseStorage),
+      bucket: supabaseStorageBucket
+    },
     llm: {
       primary: {
         provider: "openrouter",
@@ -900,6 +1432,15 @@ app.post(
     error.status = 400;
     throw error;
   }
+  if (path.extname(request.file.originalname || "").toLowerCase() !== ".pdf") {
+    const error = new Error("Hiện tại hệ thống chỉ nhận file PDF.");
+    error.status = 415;
+    throw error;
+  }
+  const lessonMetadata = inferLessonMetadata(
+    request.file.originalname,
+    request.body
+  );
   const fileHash = crypto.createHash("sha256").update(request.file.buffer).digest("hex");
   const existing = await pool.query(
     `select
@@ -908,6 +1449,9 @@ app.post(
        d.page_count,
        d.parser_name,
        d.parser_version,
+       d.storage_bucket,
+       d.storage_path,
+       d.original_file_available,
        cd.id as existing_draft_id,
        cd.version,
        cd.title,
@@ -936,6 +1480,16 @@ app.post(
     existingRow.existing_draft_id
   ) {
     const row = existing.rows[0];
+    let storage = row.original_file_available
+      ? { bucket: row.storage_bucket, path: row.storage_path }
+      : null;
+    if (!storage?.path) {
+      storage = await uploadOriginalPdf(
+        row.existing_document_id,
+        fileHash,
+        request.file
+      );
+    }
     return response.json({
       documentId: row.existing_document_id,
       draftId: row.existing_draft_id,
@@ -945,6 +1499,11 @@ app.post(
       parser: {
         name: row.parser_name || "unknown",
         version: row.parser_version || "unknown"
+      },
+      storage: {
+        available: true,
+        bucket: storage.bucket,
+        path: storage.path
       },
       draft: {
         title: row.title,
@@ -980,10 +1539,11 @@ app.post(
     error.status = 422;
     throw error;
   }
+  let document;
+  let draftRow;
   const client = await pool.connect();
   try {
     await client.query("begin");
-    let document;
     let nextVersion = 1;
     if (existingRow) {
       const documentResult = await client.query(
@@ -995,6 +1555,9 @@ app.post(
              status = 'pending_review',
              parser_name = $6,
              parser_version = $7,
+             course_id = coalesce($8, course_id),
+             lesson_order = coalesce($9, lesson_order),
+             lesson_title = coalesce($10, lesson_title),
              parse_error = null,
              parsed_at = now()
          where id = $1
@@ -1006,7 +1569,10 @@ app.post(
           request.file.size,
           Number(extraction.stats?.pageCount || slides.length),
           String(extraction.parser?.name || "unknown"),
-          String(extraction.parser?.version || "unknown")
+          String(extraction.parser?.version || "unknown"),
+          lessonMetadata.courseId,
+          lessonMetadata.lessonOrder,
+          lessonMetadata.lessonTitle
         ]
       );
       document = documentResult.rows[0];
@@ -1021,8 +1587,12 @@ app.post(
       const documentResult = await client.query(
         `insert into public.documents
           (file_name, file_hash, mime_type, file_size_bytes, page_count, status,
-           uploaded_by, parser_name, parser_version, parsed_at)
-         values ($1, $2, $3, $4, $5, 'pending_review', $6, $7, $8, now())
+           uploaded_by, parser_name, parser_version, parsed_at,
+           course_id, lesson_order, lesson_title)
+         values (
+           $1, $2, $3, $4, $5, 'pending_review', $6, $7, $8, now(),
+           $9, $10, $11
+         )
          returning *`,
         [
           request.file.originalname,
@@ -1032,7 +1602,10 @@ app.post(
           Number(extraction.stats?.pageCount || slides.length),
           String(request.body.uploadedBy || "demo-teacher").slice(0, 200),
           String(extraction.parser?.name || "unknown"),
-          String(extraction.parser?.version || "unknown")
+          String(extraction.parser?.version || "unknown"),
+          lessonMetadata.courseId,
+          lessonMetadata.lessonOrder,
+          lessonMetadata.lessonTitle
         ]
       );
       document = documentResult.rows[0];
@@ -1081,25 +1654,37 @@ app.post(
       ]
     );
     await client.query("commit");
-    response.status(201).json({
-      documentId: document.id,
-      draftId: draftResult.rows[0].id,
-      fileName: document.file_name,
-      pageCount: document.page_count,
-      deduplicated: false,
-      draft: {
-        ...ai,
-        version: draftResult.rows[0].version
-      },
-      parser: extraction.parser,
-      parseStats: extraction.stats
-    });
+    draftRow = draftResult.rows[0];
   } catch (error) {
     await client.query("rollback");
     throw error;
   } finally {
     client.release();
   }
+
+  const storage = await uploadOriginalPdf(
+    document.id,
+    fileHash,
+    request.file
+  );
+  response.status(201).json({
+    documentId: document.id,
+    draftId: draftRow.id,
+    fileName: document.file_name,
+    pageCount: document.page_count,
+    deduplicated: false,
+    storage: {
+      available: true,
+      bucket: storage.bucket,
+      path: storage.path
+    },
+    draft: {
+      ...ai,
+      version: draftRow.version
+    },
+    parser: extraction.parser,
+    parseStats: extraction.stats
+  });
 }));
 
 app.post("/api/documents", asyncRoute(async (request, response) => {
@@ -1453,24 +2038,223 @@ app.post("/api/drafts/:draftId/approve", asyncRoute(async (request, response) =>
 app.post("/api/knowledge/search", asyncRoute(async (request, response) => {
   const question = requireText(request.body.question, "question", 2_000);
   const limit = clampNumber(request.body.limit, 1, 10, 3);
-  const results = await searchApprovedKnowledge(question, limit);
+  const documentId = request.body.documentId
+    ? requireUuid(request.body.documentId, "documentId")
+    : null;
+  const requestedSlides = documentId
+    ? extractRequestedSlideNumbers(question, request.body.currentSlide)
+    : [];
+  const results = requestedSlides.length
+    ? await getApprovedSlideChunks(documentId, requestedSlides)
+    : await searchApprovedKnowledge(question, limit, documentId);
 
   response.json({
     results,
     needsLlmSynthesis: isDifficultQuestion(question) && results.length > 0,
     grounded: results.length > 0,
-    retrieval: results.searchMeta
+    retrieval: results.searchMeta,
+    requestedSlides
+  });
+}));
+
+app.get("/api/student/documents", asyncRoute(async (_request, response) => {
+  const result = await pool.query(
+    `select
+       d.id,
+       d.file_name,
+       d.page_count,
+       d.parser_name,
+       d.original_file_available,
+       d.course_id,
+       d.lesson_order,
+       d.lesson_title,
+       d.updated_at,
+       coalesce(approved.title, d.file_name) as title
+     from public.documents d
+     left join lateral (
+       select cd.title
+       from public.content_drafts cd
+       where cd.document_id = d.id
+         and cd.status = 'approved'
+       order by cd.version desc
+       limit 1
+     ) approved on true
+     where d.status = 'published'
+     order by
+       d.course_id nulls last,
+       d.lesson_order nulls last,
+       d.updated_at desc
+     limit 50`
+  );
+
+  response.json({
+    documents: result.rows.map((document) => ({
+      id: document.id,
+      fileName: document.file_name,
+      title: document.title,
+      pageCount: Number(document.page_count || 0),
+      parserName: document.parser_name,
+      originalFileAvailable: Boolean(document.original_file_available),
+      courseId: document.course_id,
+      lessonOrder: document.lesson_order == null
+        ? null
+        : Number(document.lesson_order),
+      lessonTitle: document.lesson_title,
+      updatedAt: document.updated_at
+    }))
+  });
+}));
+
+app.get("/api/student/documents/:documentId/pdf-url", asyncRoute(async (request, response) => {
+  const documentId = requireUuid(request.params.documentId, "documentId");
+  const result = await pool.query(
+    `select storage_bucket, storage_path
+     from public.documents
+     where id = $1
+       and status = 'published'
+       and original_file_available = true
+       and storage_path is not null`,
+    [documentId]
+  );
+
+  if (!result.rowCount) {
+    return response.status(404).json({
+      error: "Tài liệu này chưa có file PDF gốc trong Storage."
+    });
+  }
+
+  const document = result.rows[0];
+  const storage = requireSupabaseStorage();
+  const { data, error: signedUrlError } = await storage.storage
+    .from(document.storage_bucket || supabaseStorageBucket)
+    .createSignedUrl(document.storage_path, 3600);
+
+  if (signedUrlError || !data?.signedUrl) {
+    const error = new Error(
+      `Không thể tạo đường dẫn xem PDF: ${signedUrlError?.message || "không có URL"}`
+    );
+    error.status = 502;
+    throw error;
+  }
+
+  response.setHeader("Cache-Control", "private, no-store");
+  response.json({
+    pdfUrl: data.signedUrl,
+    expiresIn: 3600
+  });
+}));
+
+app.get("/api/student/documents/:documentId/slides/:pageNumber", asyncRoute(async (request, response) => {
+  const documentId = requireUuid(request.params.documentId, "documentId");
+  const pageNumber = Math.trunc(
+    clampNumber(request.params.pageNumber, 1, 100_000, 1)
+  );
+  const result = await pool.query(
+    `select
+       d.id,
+       d.file_name,
+       d.page_count,
+       coalesce(approved.title, d.file_name) as title,
+       coalesce(
+         string_agg(rdc.markdown, E'\n\n' order by rdc.chunk_index),
+         ''
+       ) as markdown
+     from public.documents d
+     left join lateral (
+       select cd.title
+       from public.content_drafts cd
+       where cd.document_id = d.id
+         and cd.status = 'approved'
+       order by cd.version desc
+       limit 1
+     ) approved on true
+     left join public.raw_document_chunks rdc
+       on rdc.document_id = d.id
+      and rdc.page_number = $2
+     where d.id = $1
+       and d.status = 'published'
+     group by d.id, approved.title`,
+    [documentId, pageNumber]
+  );
+
+  if (!result.rowCount) {
+    return response.status(404).json({
+      error: "Không tìm thấy bài giảng đã được duyệt."
+    });
+  }
+
+  const document = result.rows[0];
+  const pageCount = Math.max(1, Number(document.page_count || 1));
+  if (pageNumber > pageCount) {
+    return response.status(404).json({
+      error: `Bài giảng chỉ có ${pageCount} slide.`
+    });
+  }
+
+  response.json({
+    document: {
+      id: document.id,
+      fileName: document.file_name,
+      title: document.title,
+      pageCount
+    },
+    slide: {
+      pageNumber,
+      markdown: document.markdown,
+      reconstructedFromParsedContent: true
+    }
   });
 }));
 
 app.post("/api/chat", limitChat, asyncRoute(async (request, response) => {
   const requestStarted = performance.now();
   const question = requireText(request.body.question, "question", 2_000);
-  const chatCacheKey = normalizeCacheKey(question);
+  const documentId = requireUuid(request.body.documentId, "documentId");
+  const currentSlide = Math.trunc(
+    clampNumber(request.body.currentSlide, 1, 100_000, 1)
+  );
+  const lessonNavigation = await resolveLessonReference(documentId, question);
+  if (lessonNavigation && !lessonNavigation.target) {
+    const directionLabel = lessonNavigation.reference.type === "previous"
+      ? "buổi trước"
+      : lessonNavigation.reference.type === "next"
+        ? "buổi tiếp theo"
+        : `buổi ${lessonNavigation.targetOrder}`;
+    return response.json({
+      answer:
+        `Mình chưa tìm thấy ${directionLabel} đã được giảng viên phát hành ` +
+        "trong khóa học này.",
+      grounded: false,
+      mode: "lesson-navigation-no-match",
+      context: {
+        documentId,
+        currentSlide,
+        navigation: lessonNavigation.reference.type,
+        targetLessonOrder: lessonNavigation.targetOrder
+      },
+      sources: [],
+      cache: { answerHit: false, searchHit: false },
+      timing: {
+        retrievalMs: 0,
+        llmMs: 0,
+        totalMs: Math.round((performance.now() - requestStarted) * 100) / 100
+      }
+    });
+  }
+  const retrievalDocumentId = lessonNavigation?.target?.id || documentId;
+  const quizIntent = isQuizQuestion(question);
+  const documentSummaryIntent =
+    isDocumentSummaryQuestion(question) ||
+    Boolean(lessonNavigation && isLessonOverviewQuestion(question));
+  const chatCacheKey =
+    `${retrievalDocumentId}:` +
+    `${quizIntent ? "quiz" : documentSummaryIntent ? "document-summary" : currentSlide}:` +
+    normalizeCacheKey(question);
   const cachedAnswer = getCached(chatCache, chatCacheKey, chatCacheTtlMs);
   if (cachedAnswer) {
     return response.json({
       ...cachedAnswer,
+      answer: cleanChatAnswer(cachedAnswer.answer),
       cache: { answerHit: true, searchHit: true },
       timing: {
         retrievalMs: 0,
@@ -1480,14 +2264,227 @@ app.post("/api/chat", limitChat, asyncRoute(async (request, response) => {
     });
   }
 
-  const chunks = await searchApprovedKnowledge(question, 20);
+  if (quizIntent) {
+    const quizStarted = performance.now();
+    const quizConfig = getQuizConfig(question);
+    const requestedQuizSlides = extractRequestedSlideNumbers(
+      question,
+      lessonNavigation ? null : currentSlide
+    );
+    let quizChunks;
+    if (requestedQuizSlides.length) {
+      quizChunks = await getApprovedSlideChunks(
+        retrievalDocumentId,
+        requestedQuizSlides
+      );
+    } else if (quizConfig.topic) {
+      quizChunks = await searchApprovedKnowledge(
+        quizConfig.topic,
+        16,
+        retrievalDocumentId
+      );
+    } else {
+      quizChunks = await getRepresentativeKnowledgeChunks(
+        retrievalDocumentId,
+        14
+      );
+    }
+
+    if (!quizChunks.length) {
+      return response.json({
+        answer: "Mình chưa có đủ nội dung đã duyệt để tạo quiz cho buổi học này.",
+        grounded: false,
+        mode: "quiz-no-source",
+        quiz: null,
+        sources: [],
+        context: {
+          selectedDocumentId: documentId,
+          documentId: retrievalDocumentId,
+          documentName: lessonNavigation?.target?.file_name || null,
+          currentSlide,
+          navigation: lessonNavigation?.reference?.type || null
+        },
+        cache: { answerHit: false, searchHit: false },
+        timing: {
+          retrievalMs:
+            Math.round((performance.now() - quizStarted) * 100) / 100,
+          llmMs: 0,
+          totalMs:
+            Math.round((performance.now() - requestStarted) * 100) / 100
+        }
+      });
+    }
+
+    const llmStarted = performance.now();
+    try {
+      const generated = await synthesizeStructuredQuiz(
+        quizChunks,
+        quizConfig,
+        {
+          documentName:
+            lessonNavigation?.target?.file_name || quizChunks[0]?.file_name
+        }
+      );
+      const sourcePages = [...new Set(
+        generated.quiz.questions.flatMap((item) => item.sourceSlides)
+      )].sort((a, b) => a - b);
+      const payload = {
+        answer:
+          `Mình đã tạo ${generated.quiz.questions.length} câu quiz ` +
+          "từ nội dung đã được giảng viên duyệt. Chọn một đáp án để kiểm tra nhé!",
+        grounded: true,
+        mode: "structured-quiz",
+        quiz: generated.quiz,
+        warning: null,
+        llm: generated.llm,
+        context: {
+          selectedDocumentId: documentId,
+          documentId: retrievalDocumentId,
+          documentName:
+            lessonNavigation?.target?.file_name || quizChunks[0]?.file_name,
+          lessonOrder:
+            lessonNavigation?.target?.lesson_order || null,
+          currentSlide,
+          navigation: lessonNavigation?.reference?.type || null
+        },
+        sources: [{
+          documentId: retrievalDocumentId,
+          fileName:
+            lessonNavigation?.target?.file_name || quizChunks[0]?.file_name,
+          title: generated.quiz.title,
+          pages: sourcePages,
+          approvedBy: quizChunks[0]?.approved_by || null
+        }],
+        retrieval: {
+          strategy: requestedQuizSlides.length
+            ? "explicit-approved-slide"
+            : quizConfig.topic
+              ? "topic-approved-slides"
+              : "representative-approved-slides",
+          requestedSlides: requestedQuizSlides
+        },
+        cache: { answerHit: false, searchHit: false },
+        timing: {
+          retrievalMs:
+            Math.round((llmStarted - quizStarted) * 100) / 100,
+          llmMs:
+            Math.round((performance.now() - llmStarted) * 100) / 100,
+          totalMs:
+            Math.round((performance.now() - requestStarted) * 100) / 100
+        }
+      };
+      setCached(chatCache, chatCacheKey, payload);
+      return response.json(payload);
+    } catch (error) {
+      console.warn("Structured quiz generation failed:", error.message);
+      return response.json({
+        answer:
+          "Mình chưa thể tạo quiz có cấu trúc lúc này. Bạn hãy thử lại sau ít phút.",
+        grounded: true,
+        mode: "quiz-generation-error",
+        quiz: null,
+        warning: error.message,
+        sources: [],
+        context: {
+          selectedDocumentId: documentId,
+          documentId: retrievalDocumentId,
+          documentName:
+            lessonNavigation?.target?.file_name || quizChunks[0]?.file_name,
+          currentSlide,
+          navigation: lessonNavigation?.reference?.type || null
+        },
+        cache: { answerHit: false, searchHit: false },
+        timing: {
+          retrievalMs:
+            Math.round((llmStarted - quizStarted) * 100) / 100,
+          llmMs:
+            Math.round((performance.now() - llmStarted) * 100) / 100,
+          totalMs:
+            Math.round((performance.now() - requestStarted) * 100) / 100
+        }
+      });
+    }
+  }
+
+  if (documentSummaryIntent) {
+    const summaryStarted = performance.now();
+    const approvedDraft = await getApprovedDocumentSummary(retrievalDocumentId);
+    if (approvedDraft) {
+      const citations = Array.isArray(approvedDraft.citations)
+        ? approvedDraft.citations
+            .map(Number)
+            .filter((page) => Number.isInteger(page) && page > 0)
+        : [];
+      const retrievalMs =
+        Math.round((performance.now() - summaryStarted) * 100) / 100;
+      const payload = {
+        answer: cleanChatAnswer(approvedDraft.summary),
+        grounded: true,
+        mode: "content-draft-summary",
+        confidence: approvedDraft.confidence == null
+          ? null
+          : Number(approvedDraft.confidence),
+        warning: null,
+        llm: null,
+        context: {
+          selectedDocumentId: documentId,
+          documentId: retrievalDocumentId,
+          documentName: approvedDraft.file_name,
+          currentSlide,
+          source: "content_drafts",
+          lessonOrder: lessonNavigation?.target?.lesson_order || null,
+          navigation: lessonNavigation?.reference?.type || null
+        },
+        sources: [{
+          documentId: retrievalDocumentId,
+          fileName: approvedDraft.file_name,
+          title: approvedDraft.title,
+          pages: citations,
+          approvedBy: approvedDraft.reviewed_by || null
+        }],
+        retrieval: {
+          cacheHit: false,
+          strategy: "approved-content-draft",
+          retrievalMs
+        },
+        cache: { answerHit: false, searchHit: false },
+        timing: {
+          retrievalMs,
+          llmMs: 0,
+          totalMs:
+            Math.round((performance.now() - requestStarted) * 100) / 100
+        }
+      };
+      setCached(chatCache, chatCacheKey, payload);
+      return response.json(payload);
+    }
+  }
+
+  const requestedSlides = extractRequestedSlideNumbers(
+    question,
+    lessonNavigation ? null : currentSlide
+  );
+  let chunks;
+  if (requestedSlides.length) {
+    const explicitSlideStarted = performance.now();
+    chunks = await getApprovedSlideChunks(retrievalDocumentId, requestedSlides);
+    chunks.searchMeta = {
+      ...(chunks.searchMeta || {}),
+      retrievalMs:
+        Math.round((performance.now() - explicitSlideStarted) * 100) / 100
+    };
+  } else {
+    chunks = await searchApprovedKnowledge(question, 20, retrievalDocumentId);
+  }
   const retrievalMeta = chunks.searchMeta || {};
 
   if (!chunks.length) {
     const payload = {
-      answer:
-        "Mình chưa tìm thấy nội dung đã được giảng viên duyệt phù hợp với câu hỏi này. " +
-        "Bạn hãy hỏi cụ thể hơn hoặc đề nghị giảng viên phát hành thêm tài liệu.",
+      answer: requestedSlides.length
+        ? `Mình không tìm thấy nội dung của slide ${requestedSlides.join(", ")} ` +
+          "trong bài giảng đang mở."
+        : "Mình chưa tìm thấy nội dung phù hợp với câu hỏi này trong bài giảng đang mở. " +
+          "Bạn hãy hỏi cụ thể hơn hoặc kiểm tra xem mình đã chọn đúng tài liệu chưa.",
       grounded: false,
       mode: "no-match",
       sources: [],
@@ -1512,7 +2509,10 @@ app.post("/api/chat", limitChat, asyncRoute(async (request, response) => {
   const llmStarted = performance.now();
 
   try {
-    const synthesis = await synthesizeGroundedAnswer(question, chunks);
+    const synthesis = await synthesizeGroundedAnswer(question, chunks, {
+      documentName: chunks[0]?.file_name,
+      currentSlide: lessonNavigation ? null : currentSlide
+    });
     answer = synthesis.answer;
     selectedChunks = synthesis.usedSources.map((number) => chunks[number - 1]);
     confidence = synthesis.confidence;
@@ -1531,12 +2531,20 @@ app.post("/api/chat", limitChat, asyncRoute(async (request, response) => {
   }
 
   const payload = {
-    answer,
+    answer: cleanChatAnswer(answer),
     grounded: true,
     mode,
     confidence,
     warning,
     llm,
+    context: {
+      selectedDocumentId: documentId,
+      documentId: retrievalDocumentId,
+      documentName: chunks[0]?.file_name || null,
+      currentSlide,
+      lessonOrder: lessonNavigation?.target?.lesson_order || null,
+      navigation: lessonNavigation?.reference?.type || null
+    },
     sources: selectedChunks.map((chunk) => ({
       documentId: chunk.document_id,
       fileName: chunk.file_name,
