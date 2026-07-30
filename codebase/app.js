@@ -414,13 +414,21 @@ function addThinking() {
 function addTrace(chatResponse) {
   const sourceCount = chatResponse.sources?.length || 0;
   const usesLlm = chatResponse.mode === "database+llm";
+  const providerLabel = chatResponse.llm?.provider === "openrouter"
+    ? "OpenRouter · Nemotron"
+    : chatResponse.llm?.provider === "gemini"
+      ? "Gemini backup"
+      : "LLM";
+  const retrievalLabel = chatResponse.cache?.answerHit
+    ? "Cache tức thì"
+    : `Supabase ${Math.round(Number(chatResponse.timing?.retrievalMs || 0))}ms`;
   const trace = document.createElement("div");
   trace.className = "retrieval-trace";
   trace.innerHTML = `
     <strong>${usesLlm ? "🧠 Tổng hợp từ dữ liệu đã duyệt" : "🔎 Truy xuất kho kiến thức"}</strong>
     <div class="trace-steps">
-      <span>Supabase</span><b>→</b><span>${sourceCount} nguồn phù hợp</span>
-      ${usesLlm ? "<b>→</b><span>Gemini tổng hợp có ràng buộc nguồn</span>" : ""}
+      <span>${retrievalLabel}</span><b>→</b><span>${sourceCount} nguồn phù hợp</span>
+      ${usesLlm ? `<b>→</b><span>${providerLabel} tổng hợp có ràng buộc nguồn</span>` : ""}
       <b>→</b><span>Câu trả lời có nguồn</span>
     </div>
   `;

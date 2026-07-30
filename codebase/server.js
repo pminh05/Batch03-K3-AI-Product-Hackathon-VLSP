@@ -13,12 +13,31 @@ require("dotenv").config({ path: path.join(__dirname, ".env") });
 const app = express();
 const port = Number(process.env.PORT || 3000);
 const databaseUrl = process.env.DATABASE_URL;
+const openRouterApiKey = process.env.OPENROUTER_API_KEY;
+const openRouterModel =
+  process.env.OPENROUTER_MODEL || "nvidia/nemotron-3-ultra-550b-a55b:free";
+const openRouterSiteUrl =
+  process.env.OPENROUTER_SITE_URL || `http://localhost:${port}`;
+const openRouterAppName = process.env.OPENROUTER_APP_NAME || "VLearn Spark";
 const geminiApiKey = process.env.GEMINI_API_KEY;
 const geminiModel = process.env.GEMINI_MODEL || "gemini-3.6-flash";
 const parserServiceUrl = String(
   process.env.PARSER_SERVICE_URL || "http://127.0.0.1:8001"
 ).replace(/\/+$/, "");
 const maxPdfSizeMb = Math.max(1, Number(process.env.MAX_PDF_SIZE_MB || 50));
+const dbPoolMax = Math.min(5, Math.max(1, Number(process.env.DB_POOL_MAX || 2)));
+const dbIdleTimeoutMs = Math.max(
+  1_000,
+  Number(process.env.DB_IDLE_TIMEOUT_MS || 10_000)
+);
+const dbConnectionTimeoutMs = Math.max(
+  2_000,
+  Number(process.env.DB_CONNECTION_TIMEOUT_MS || 8_000)
+);
+const dbQueryTimeoutMs = Math.max(
+  2_000,
+  Number(process.env.DB_QUERY_TIMEOUT_MS || 15_000)
+);
 const upload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: maxPdfSizeMb * 1024 * 1024, files: 1 }
@@ -32,12 +51,60 @@ if (!databaseUrl) {
 const pool = new Pool({
   connectionString: databaseUrl,
   ssl: process.env.DB_SSL === "false" ? false : { rejectUnauthorized: false },
-  max: 8,
-  idleTimeoutMillis: 30_000,
-  connectionTimeoutMillis: 10_000
+  max: dbPoolMax,
+  idleTimeoutMillis: dbIdleTimeoutMs,
+  connectionTimeoutMillis: dbConnectionTimeoutMs,
+  query_timeout: dbQueryTimeoutMs,
+  statement_timeout: dbQueryTimeoutMs,
+  idle_in_transaction_session_timeout: 30_000,
+  keepAlive: true
 });
 
+const dbCircuit = {
+  failures: 0,
+  firstFailureAt: 0,
+  openUntil: 0
+};
+const dbCircuitWindowMs = 30_000;
+const dbCircuitCooldownMs = Math.max(
+  30_000,
+  Number(process.env.DB_CIRCUIT_COOLDOWN_MS || 120_000)
+);
+
+function isDatabaseAvailabilityError(error) {
+  return (
+    new Set([
+      "53300",
+      "57P03",
+      "EAI_AGAIN",
+      "ENOTFOUND",
+      "ETIMEDOUT",
+      "ECONNREFUSED",
+      "ECONNRESET"
+    ]).has(error?.code) ||
+    /connection.*timeout|connection terminated|too many connections|circuit breaker/i
+      .test(error?.message || "")
+  );
+}
+
+function recordDatabaseFailure(error) {
+  if (!isDatabaseAvailabilityError(error)) return;
+  const now = Date.now();
+  if (!dbCircuit.firstFailureAt || now - dbCircuit.firstFailureAt > dbCircuitWindowMs) {
+    dbCircuit.failures = 0;
+    dbCircuit.firstFailureAt = now;
+  }
+  dbCircuit.failures += 1;
+  if (dbCircuit.failures >= 3) {
+    dbCircuit.openUntil = now + dbCircuitCooldownMs;
+    console.error(
+      `Database circuit opened for ${Math.round(dbCircuitCooldownMs / 1_000)} seconds.`
+    );
+  }
+}
+
 pool.on("error", (error) => {
+  recordDatabaseFailure(error);
   console.error("Unexpected PostgreSQL pool error:", error);
 });
 
@@ -47,6 +114,26 @@ app.use((request, response, next) => {
   response.setHeader("X-Content-Type-Options", "nosniff");
   response.setHeader("Referrer-Policy", "no-referrer");
   response.setHeader("X-Frame-Options", "SAMEORIGIN");
+  next();
+});
+app.use("/api", (_request, response, next) => {
+  if (dbCircuit.openUntil && Date.now() >= dbCircuit.openUntil) {
+    dbCircuit.failures = 0;
+    dbCircuit.firstFailureAt = 0;
+    dbCircuit.openUntil = 0;
+  }
+  if (dbCircuit.openUntil > Date.now()) {
+    const retryAfterSeconds = Math.max(
+      1,
+      Math.ceil((dbCircuit.openUntil - Date.now()) / 1_000)
+    );
+    response.setHeader("Retry-After", String(retryAfterSeconds));
+    return response.status(503).json({
+      error:
+        "Kết nối Supabase đang tạm nghỉ để tránh bị Pooler chặn. " +
+        `Vui lòng thử lại sau ${retryAfterSeconds} giây.`
+    });
+  }
   next();
 });
 
@@ -87,6 +174,35 @@ function asyncRoute(handler) {
     Promise.resolve(handler(request, response, next)).catch(next);
   };
 }
+
+function concurrencyLimit(maxConcurrent, message) {
+  let active = 0;
+  return (request, response, next) => {
+    if (active >= maxConcurrent) {
+      response.setHeader("Retry-After", "2");
+      return response.status(429).json({ error: message });
+    }
+    active += 1;
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      active = Math.max(0, active - 1);
+    };
+    response.once("finish", release);
+    response.once("close", release);
+    next();
+  };
+}
+
+const limitIngestion = concurrencyLimit(
+  Math.max(1, Number(process.env.MAX_INGEST_CONCURRENCY || 1)),
+  "Một tài liệu khác đang được xử lý. Vui lòng thử lại sau vài giây."
+);
+const limitChat = concurrencyLimit(
+  Math.max(1, Number(process.env.MAX_CHAT_CONCURRENCY || 4)),
+  "Chatbot đang xử lý nhiều câu hỏi. Vui lòng thử lại sau 2 giây."
+);
 
 function decodeXml(value) {
   return value
@@ -196,12 +312,186 @@ async function extractSlides(file) {
   throw error;
 }
 
-async function understandSlides(slides) {
+function parseJsonResponse(raw, providerName) {
+  const normalized = String(raw || "")
+    .trim()
+    .replace(/^```(?:json)?\s*/i, "")
+    .replace(/\s*```$/i, "");
+  try {
+    return JSON.parse(normalized);
+  } catch {
+    const objectStart = normalized.indexOf("{");
+    const objectEnd = normalized.lastIndexOf("}");
+    if (objectStart >= 0 && objectEnd > objectStart) {
+      try {
+        return JSON.parse(normalized.slice(objectStart, objectEnd + 1));
+      } catch {
+        // Use the provider-specific error below.
+      }
+    }
+    const error = new Error(`${providerName} trả về JSON không hợp lệ.`);
+    error.status = 502;
+    throw error;
+  }
+}
+
+async function callOpenRouterJson(prompt, timeoutMs) {
+  if (!openRouterApiKey) {
+    const error = new Error("Thiếu OPENROUTER_API_KEY trong codebase/.env.");
+    error.status = 503;
+    throw error;
+  }
+
+  let lastError;
+  for (let attempt = 1; attempt <= 2; attempt += 1) {
+    let apiResponse;
+    try {
+      apiResponse = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${openRouterApiKey}`,
+          "HTTP-Referer": openRouterSiteUrl,
+          "X-Title": openRouterAppName
+        },
+        body: JSON.stringify({
+          model: openRouterModel,
+          messages: [{ role: "user", content: prompt }],
+          temperature: 0.2,
+          max_tokens: 4_096,
+          stream: false
+        }),
+        signal: AbortSignal.timeout(timeoutMs)
+      });
+    } catch (cause) {
+      lastError = new Error(`OpenRouter không kết nối được: ${cause.message}`);
+      lastError.status = 503;
+      if (attempt < 2) {
+        await new Promise((resolve) => setTimeout(resolve, 800));
+        continue;
+      }
+      throw lastError;
+    }
+
+    const payload = await apiResponse.json().catch(() => ({}));
+    if (apiResponse.ok) {
+      const content = payload.choices?.[0]?.message?.content;
+      const raw = Array.isArray(content)
+        ? content.map((part) => part.text || "").join("")
+        : content;
+      if (!String(raw || "").trim()) {
+        lastError = new Error("OpenRouter không trả về nội dung.");
+        lastError.status = 502;
+      } else {
+        return {
+          data: parseJsonResponse(raw, "OpenRouter"),
+          provider: "openrouter",
+          model: payload.model || openRouterModel
+        };
+      }
+    } else {
+      lastError = new Error(
+        payload.error?.message || `OpenRouter API thất bại (${apiResponse.status}).`
+      );
+      lastError.status = apiResponse.status;
+    }
+
+    const retryable = [408, 429, 500, 502, 503, 504].includes(lastError.status);
+    if (!retryable || attempt === 2) throw lastError;
+    const retryAfter = Number(apiResponse.headers.get("retry-after"));
+    const delay = Number.isFinite(retryAfter) && retryAfter > 0
+      ? Math.min(retryAfter * 1_000, 5_000)
+      : attempt * 800;
+    await new Promise((resolve) => setTimeout(resolve, delay));
+  }
+  throw lastError;
+}
+
+async function callGeminiJson(prompt, timeoutMs) {
   if (!geminiApiKey) {
     const error = new Error("Thiếu GEMINI_API_KEY trong codebase/.env.");
     error.status = 503;
     throw error;
   }
+
+  const endpoint =
+    `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(geminiModel)}:generateContent?key=${encodeURIComponent(geminiApiKey)}`;
+  let apiResponse;
+  for (let attempt = 1; attempt <= 2; attempt += 1) {
+    apiResponse = await fetch(endpoint, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        contents: [{ parts: [{ text: prompt }] }],
+        generationConfig: { responseMimeType: "application/json" }
+      }),
+      signal: AbortSignal.timeout(timeoutMs)
+    });
+    if (![429, 500, 502, 503, 504].includes(apiResponse.status) || attempt === 2) {
+      break;
+    }
+    await new Promise((resolve) => setTimeout(resolve, attempt * 700));
+  }
+
+  const payload = await apiResponse.json().catch(() => ({}));
+  if (!apiResponse.ok) {
+    const error = new Error(payload.error?.message || "Gemini API thất bại.");
+    error.status = apiResponse.status;
+    throw error;
+  }
+  const raw = (payload.candidates?.[0]?.content?.parts || [])
+    .map((part) => part.text || "")
+    .join("");
+  return {
+    data: parseJsonResponse(raw, "Gemini"),
+    provider: "gemini",
+    model: geminiModel
+  };
+}
+
+async function callLlmJson(
+  prompt,
+  { timeoutMs = 120_000, validate = null } = {}
+) {
+  const failures = [];
+  const validateCompletion = (completion, providerName) => {
+    if (validate && !validate(completion.data)) {
+      const error = new Error(`${providerName} trả về JSON thiếu trường bắt buộc.`);
+      error.status = 502;
+      throw error;
+    }
+    return completion;
+  };
+
+  if (openRouterApiKey) {
+    try {
+      const completion = await callOpenRouterJson(prompt, timeoutMs);
+      return validateCompletion(completion, "OpenRouter");
+    } catch (error) {
+      failures.push(`OpenRouter: ${error.message}`);
+      console.warn("OpenRouter failed, switching to Gemini backup:", error.message);
+    }
+  }
+
+  if (geminiApiKey) {
+    try {
+      const completion = await callGeminiJson(prompt, timeoutMs);
+      return validateCompletion(completion, "Gemini");
+    } catch (error) {
+      failures.push(`Gemini: ${error.message}`);
+    }
+  }
+
+  const error = new Error(
+    failures.length
+      ? `Tất cả LLM provider đều thất bại. ${failures.join(" | ")}`
+      : "Thiếu OPENROUTER_API_KEY và GEMINI_API_KEY trong codebase/.env."
+  );
+  error.status = 503;
+  throw error;
+}
+
+async function understandSlides(slides) {
   const source = slides
     .filter((slide) => slide.content)
     .map((slide) => `[SLIDE ${slide.slideNumber}]\n${slide.content}`)
@@ -224,39 +514,16 @@ Hãy trả về đúng một JSON object:
 
 SOURCE:
 ${source.slice(0, 500000)}`;
-  const endpoint =
-    `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(geminiModel)}:generateContent?key=${encodeURIComponent(geminiApiKey)}`;
-  let aiResponse;
-  for (let attempt = 1; attempt <= 3; attempt += 1) {
-    aiResponse = await fetch(endpoint, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        contents: [{ parts: [{ text: prompt }] }],
-        generationConfig: { responseMimeType: "application/json" }
-      })
-    });
-    if (![429, 500, 502, 503, 504].includes(aiResponse.status) || attempt === 3) {
-      break;
-    }
-    await new Promise((resolve) => setTimeout(resolve, attempt * 700));
-  }
-  const payload = await aiResponse.json();
-  if (!aiResponse.ok) {
-    const error = new Error(payload.error?.message || "Gemini API thất bại.");
-    error.status = aiResponse.status;
-    throw error;
-  }
-  const raw = payload.candidates?.[0]?.content?.parts?.[0]?.text;
-  let result;
-  try {
-    result = JSON.parse(raw);
-  } catch {
-    const error = new Error("Gemini trả về JSON không hợp lệ.");
-    error.status = 502;
-    throw error;
-  }
   const validSlides = new Set(slides.map((slide) => slide.slideNumber));
+  const completion = await callLlmJson(prompt, {
+    timeoutMs: 180_000,
+    validate: (result) =>
+      Boolean(String(result?.title || "").trim()) &&
+      Boolean(String(result?.summary || "").trim()) &&
+      Array.isArray(result?.citations) &&
+      result.citations.some((number) => validSlides.has(Number(number)))
+  });
+  const result = completion.data;
   const citations = [...new Set(
     (Array.isArray(result.citations) ? result.citations : [])
       .map(Number)
@@ -276,7 +543,11 @@ ${source.slice(0, 500000)}`;
     citations,
     confidence: clampNumber(result.confidence, 0, 1, 0),
     sourceSlide,
-    sourceExcerpt: String(result.source_excerpt || "").trim()
+    sourceExcerpt: String(result.source_excerpt || "").trim(),
+    llm: {
+      provider: completion.provider,
+      model: completion.model
+    }
   };
 }
 
@@ -286,6 +557,49 @@ const vietnameseStopWords = new Set([
   "nào", "những", "này", "nội", "ra", "sao", "sinh", "tài", "thế", "theo",
   "thì", "tôi", "trong", "trả", "từ", "và", "về", "với"
 ]);
+
+const searchCache = new Map();
+const chatCache = new Map();
+const searchCacheTtlMs = Math.max(
+  10_000,
+  Number(process.env.SEARCH_CACHE_TTL_MS || 5 * 60_000)
+);
+const chatCacheTtlMs = Math.max(
+  10_000,
+  Number(process.env.CHAT_CACHE_TTL_MS || 10 * 60_000)
+);
+const maxCacheEntries = Math.max(
+  20,
+  Number(process.env.SEARCH_CACHE_MAX_ENTRIES || 300)
+);
+
+function normalizeCacheKey(value) {
+  return String(value).trim().toLocaleLowerCase("vi").replace(/\s+/g, " ");
+}
+
+function getCached(cache, key, ttlMs) {
+  const entry = cache.get(key);
+  if (!entry) return null;
+  if (Date.now() - entry.createdAt > ttlMs) {
+    cache.delete(key);
+    return null;
+  }
+  cache.delete(key);
+  cache.set(key, entry);
+  return entry.value;
+}
+
+function setCached(cache, key, value) {
+  cache.set(key, { value, createdAt: Date.now() });
+  while (cache.size > maxCacheEntries) {
+    cache.delete(cache.keys().next().value);
+  }
+}
+
+function invalidateKnowledgeCaches() {
+  searchCache.clear();
+  chatCache.clear();
+}
 
 function extractSearchTerms(question) {
   return [...new Set(
@@ -305,11 +619,34 @@ function isDifficultQuestion(question) {
 }
 
 async function searchApprovedKnowledge(question, limit = 5) {
+  const started = performance.now();
+  const cacheKey = `${limit}:${normalizeCacheKey(question)}`;
+  const cached = getCached(searchCache, cacheKey, searchCacheTtlMs);
+  if (cached) {
+    const rows = cached.rows.map((row) => ({ ...row }));
+    rows.searchMeta = {
+      cacheHit: true,
+      strategy: cached.strategy,
+      retrievalMs: Math.round((performance.now() - started) * 100) / 100
+    };
+    return rows;
+  }
+
   const terms = extractSearchTerms(question);
+  if (/(là gì|khái niệm|định nghĩa)/i.test(question)) {
+    terms.push("khái niệm", "định nghĩa", "chức năng");
+  }
+  if (/(lịch sử|quá trình phát triển)/i.test(question)) {
+    terms.push("lịch sử", "phát triển", "thế hệ");
+  }
+  if (/(chức năng|vai trò|nhiệm vụ)/i.test(question)) {
+    terms.push("chức năng", "vai trò", "nhiệm vụ");
+  }
+  const uniqueTerms = [...new Set(terms)].slice(0, 16);
   const summaryIntent =
     /(tóm tắt|tổng quan|ý chính|trọng tâm|toàn bộ tài liệu)/i.test(question);
 
-  if (!terms.length || summaryIntent) {
+  if (!uniqueTerms.length || summaryIntent) {
     const latest = await pool.query(
       `select
          kc.id,
@@ -328,47 +665,142 @@ async function searchApprovedKnowledge(question, limit = 5) {
        limit $1`,
       [limit]
     );
+    setCached(searchCache, cacheKey, {
+      rows: latest.rows,
+      strategy: "recent-approved"
+    });
+    latest.rows.searchMeta = {
+      cacheHit: false,
+      strategy: "recent-approved",
+      retrievalMs: Math.round((performance.now() - started) * 100) / 100
+    };
     return latest.rows;
   }
 
-  const result = await pool.query(
-    `with terms as (
+  const ftsTerms = [...new Set(
+    uniqueTerms.flatMap((term) => term.match(/[\p{L}\p{N}]+/gu) || [])
+  )].slice(0, 24);
+  const ftsQuery = ftsTerms.map((term) => `${term}:*`).join(" | ");
+  const candidateLimit = Math.min(200, Math.max(80, limit * 6));
+
+  let result;
+  let strategy = "gin+lexical-rerank";
+  try {
+    result = await pool.query(
+      `with query as (
+       select to_tsquery('simple', $3) as value
+     ),
+     terms as (
        select unnest($1::text[]) as term
+     ),
+     candidates as materialized (
+       select
+         kc.id,
+         kc.document_id,
+         kc.title,
+         kc.content,
+         kc.citation,
+         kc.approved_by,
+         kc.created_at,
+         d.file_name,
+         ts_rank_cd(kc.search_vector, query.value) as fts_rank
+       from public.knowledge_chunks kc
+       join public.documents d on d.id = kc.document_id
+       cross join query
+       where d.status = 'published'
+         and kc.search_vector @@ query.value
+       order by fts_rank desc
+       limit $4
      )
      select
-       kc.id,
-       kc.document_id,
-       kc.title,
-       kc.content,
-       kc.citation,
-       kc.approved_by,
-       kc.created_at,
-       d.file_name,
-       count(*) filter (
-         where lower(kc.title || ' ' || kc.content) like '%' || terms.term || '%'
+       candidates.*,
+       score.lexical_matches
+     from candidates
+     cross join lateral (
+       select coalesce(
+         sum(
+           least(
+             3,
+             (
+               length(lower(candidates.title || ' ' || candidates.content)) -
+               length(replace(
+                 lower(candidates.title || ' ' || candidates.content),
+                 terms.term,
+                 ''
+               ))
+             ) / greatest(length(terms.term), 1)
+           )
+         ),
+         0
        )::int as lexical_matches
-     from public.knowledge_chunks kc
-     join public.documents d on d.id = kc.document_id
-     cross join terms
-     where d.status = 'published'
-     group by kc.id, d.file_name
-     having count(*) filter (
-       where lower(kc.title || ' ' || kc.content) like '%' || terms.term || '%'
-     ) > 0
-     order by lexical_matches desc, kc.created_at desc
+       from terms
+     ) score
+     where score.lexical_matches > 0
+     order by score.lexical_matches desc, candidates.fts_rank desc,
+              candidates.created_at desc
      limit $2`,
-    [terms, limit]
-  );
+      [uniqueTerms, limit, ftsQuery, candidateLimit]
+    );
+  } catch (error) {
+    console.warn("GIN retrieval failed, using lexical fallback:", error.message);
+    result = { rows: [], rowCount: 0 };
+    strategy = "lexical-fallback-after-gin-error";
+  }
+
+  if (!result.rowCount) {
+    result = await pool.query(
+      `with terms as (
+         select unnest($1::text[]) as term
+       )
+       select
+         kc.id,
+         kc.document_id,
+         kc.title,
+         kc.content,
+         kc.citation,
+         kc.approved_by,
+         kc.created_at,
+         d.file_name,
+         0::real as fts_rank,
+         sum(
+           least(
+             3,
+             (
+               length(lower(kc.title || ' ' || kc.content)) -
+               length(replace(lower(kc.title || ' ' || kc.content), terms.term, ''))
+             ) / greatest(length(terms.term), 1)
+           )
+         )::int as lexical_matches
+       from public.knowledge_chunks kc
+       join public.documents d on d.id = kc.document_id
+       cross join terms
+       where d.status = 'published'
+       group by kc.id, d.file_name
+       having sum(
+         (
+           length(lower(kc.title || ' ' || kc.content)) -
+           length(replace(lower(kc.title || ' ' || kc.content), terms.term, ''))
+         ) / greatest(length(terms.term), 1)
+       ) > 0
+       order by lexical_matches desc, kc.created_at desc
+       limit $2`,
+      [uniqueTerms, limit]
+    );
+    if (strategy === "gin+lexical-rerank") {
+      strategy = "lexical-fallback";
+    }
+  }
+
+  setCached(searchCache, cacheKey, { rows: result.rows, strategy });
+  result.rows.searchMeta = {
+    cacheHit: false,
+    strategy,
+    retrievalMs: Math.round((performance.now() - started) * 100) / 100
+  };
   return result.rows;
 }
 
 async function synthesizeGroundedAnswer(question, chunks) {
-  if (!geminiApiKey) {
-    const error = new Error("Thiếu GEMINI_API_KEY trong codebase/.env.");
-    error.status = 503;
-    throw error;
-  }
-
   const sources = chunks.map((chunk, index) => {
     const citation = chunk.citation || {};
     const pages = Array.isArray(citation.items) ? citation.items.join(", ") : "";
@@ -384,6 +816,11 @@ async function synthesizeGroundedAnswer(question, chunks) {
   const prompt = `Bạn là chatbot học tập. Chỉ trả lời dựa trên APPROVED SOURCES bên dưới.
 Không dùng kiến thức ngoài nguồn. Nếu nguồn chưa đủ, hãy nói rõ phần nào chưa đủ.
 Trong câu trả lời, không nhắc các mã kỹ thuật như "SOURCE 1"; hãy gọi tên tài liệu hoặc chủ đề.
+Phải trả lời trực tiếp đúng trọng tâm câu hỏi, không chép lại phần tổng quan của cả bài:
+- Câu hỏi "là gì/khái niệm": nêu định nghĩa và chức năng liên quan trong 2-5 câu.
+- Câu hỏi "lịch sử": chỉ trình bày quá trình phát triển theo thứ tự thời gian.
+- Câu hỏi so sánh: chỉ ra các tiêu chí và điểm khác nhau.
+- Chỉ tóm tắt toàn bài khi người học yêu cầu tóm tắt.
 Trả về đúng một JSON object:
 {
   "answer": "câu trả lời tiếng Việt rõ ràng, có thể dùng xuống dòng",
@@ -396,50 +833,29 @@ ${question}
 
 APPROVED SOURCES:
 ${sources.slice(0, 80_000)}`;
-
-  const endpoint =
-    `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(geminiModel)}:generateContent?key=${encodeURIComponent(geminiApiKey)}`;
-  const aiResponse = await fetch(endpoint, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      contents: [{ parts: [{ text: prompt }] }],
-      generationConfig: { responseMimeType: "application/json" }
-    }),
-    signal: AbortSignal.timeout(90_000)
+  const completion = await callLlmJson(prompt, {
+    timeoutMs: 120_000,
+    validate: (result) => Boolean(String(result?.answer || "").trim())
   });
-  const payload = await aiResponse.json().catch(() => ({}));
-  if (!aiResponse.ok) {
-    const error = new Error(payload.error?.message || "Gemini API thất bại.");
-    error.status = aiResponse.status;
-    throw error;
-  }
-
-  const raw = (payload.candidates?.[0]?.content?.parts || [])
-    .map((part) => part.text || "")
-    .join("");
-  let result;
-  try {
-    result = JSON.parse(raw);
-  } catch {
-    const error = new Error("Gemini trả về JSON không hợp lệ.");
-    error.status = 502;
-    throw error;
-  }
+  const result = completion.data;
   const usedSources = [...new Set(
     (Array.isArray(result.used_sources) ? result.used_sources : [])
       .map(Number)
       .filter((number) => Number.isInteger(number) && number >= 1 && number <= chunks.length)
   )];
   if (!String(result.answer || "").trim()) {
-    const error = new Error("Gemini không trả về nội dung trả lời.");
+    const error = new Error("LLM không trả về nội dung trả lời.");
     error.status = 502;
     throw error;
   }
   return {
     answer: String(result.answer).trim(),
     usedSources: usedSources.length ? usedSources : [1],
-    confidence: clampNumber(result.confidence, 0, 1, 0)
+    confidence: clampNumber(result.confidence, 0, 1, 0),
+    llm: {
+      provider: completion.provider,
+      model: completion.model
+    }
   };
 }
 
@@ -458,11 +874,27 @@ app.get("/api/health", asyncRoute(async (_request, response) => {
   response.json({
     ok: true,
     databaseTime: result.rows[0].database_time,
-    parser
+    parser,
+    llm: {
+      primary: {
+        provider: "openrouter",
+        model: openRouterModel,
+        configured: Boolean(openRouterApiKey)
+      },
+      backup: {
+        provider: "gemini",
+        model: geminiModel,
+        configured: Boolean(geminiApiKey)
+      }
+    }
   });
 }));
 
-app.post("/api/process", upload.single("slideFile"), asyncRoute(async (request, response) => {
+app.post(
+  "/api/process",
+  limitIngestion,
+  upload.single("slideFile"),
+  asyncRoute(async (request, response) => {
   if (!request.file) {
     const error = new Error("Chưa có file slide.");
     error.status = 400;
@@ -529,6 +961,25 @@ app.post("/api/process", upload.single("slideFile"), asyncRoute(async (request, 
   const extraction = await extractSlides(request.file);
   const slides = extraction.slides;
   const ai = await understandSlides(slides);
+  const rawChunks = extraction.rawChunks
+    .map((chunk) => {
+      const markdown = String(chunk.markdown || "").trim();
+      if (!markdown) return null;
+      return {
+        page_number: Number(chunk.pageNumber),
+        chunk_index: Number(chunk.chunkIndex || 0),
+        markdown,
+        char_count: Number(chunk.charCount || markdown.length),
+        metadata: chunk.metadata || {},
+        parser_name: String(extraction.parser?.name || "unknown")
+      };
+    })
+    .filter(Boolean);
+  if (!rawChunks.length) {
+    const error = new Error("Tài liệu không có raw chunk hợp lệ để lưu.");
+    error.status = 422;
+    throw error;
+  }
   const client = await pool.connect();
   try {
     await client.query("begin");
@@ -586,31 +1037,32 @@ app.post("/api/process", upload.single("slideFile"), asyncRoute(async (request, 
       );
       document = documentResult.rows[0];
     }
-    for (const chunk of extraction.rawChunks) {
-      const markdown = String(chunk.markdown || "").trim();
-      if (!markdown) continue;
-      await client.query(
-        `insert into public.raw_document_chunks
-          (document_id, page_number, chunk_index, markdown, char_count,
-           metadata, parser_name)
-         values ($1, $2, $3, $4, $5, $6::jsonb, $7)
-         on conflict (document_id, page_number, chunk_index)
-         do update set
-           markdown = excluded.markdown,
-           char_count = excluded.char_count,
-           metadata = excluded.metadata,
-           parser_name = excluded.parser_name`,
-        [
-          document.id,
-          Number(chunk.pageNumber),
-          Number(chunk.chunkIndex || 0),
-          markdown,
-          Number(chunk.charCount || markdown.length),
-          JSON.stringify(chunk.metadata || {}),
-          String(extraction.parser?.name || "unknown")
-        ]
-      );
-    }
+    await client.query(
+      "delete from public.raw_document_chunks where document_id = $1",
+      [document.id]
+    );
+    await client.query(
+      `insert into public.raw_document_chunks
+        (document_id, page_number, chunk_index, markdown, char_count,
+         metadata, parser_name)
+       select
+         $1,
+         chunk.page_number,
+         chunk.chunk_index,
+         chunk.markdown,
+         chunk.char_count,
+         chunk.metadata,
+         chunk.parser_name
+       from jsonb_to_recordset($2::jsonb) as chunk(
+         page_number integer,
+         chunk_index integer,
+         markdown text,
+         char_count integer,
+         metadata jsonb,
+         parser_name text
+       )`,
+      [document.id, JSON.stringify(rawChunks)]
+    );
     const draftResult = await client.query(
       `insert into public.content_drafts
         (document_id, version, title, summary, citations, source_page_start,
@@ -726,7 +1178,8 @@ app.post("/api/documents/:documentId/drafts", asyncRoute(async (request, respons
   } finally {
     client.release();
   }
-}));
+  })
+);
 
 app.post("/api/documents/:documentId/regenerate", asyncRoute(async (request, response) => {
   const documentId = requireUuid(request.params.documentId, "documentId");
@@ -915,8 +1368,8 @@ app.post("/api/drafts/:draftId/approve", asyncRoute(async (request, response) =>
     );
 
     await client.query(
-      "delete from public.knowledge_chunks where document_id = $1 and draft_id <> $2",
-      [draft.document_id, draftId]
+      "delete from public.knowledge_chunks where document_id = $1",
+      [draft.document_id]
     );
 
     const approvedResult = await client.query(
@@ -927,43 +1380,67 @@ app.post("/api/drafts/:draftId/approve", asyncRoute(async (request, response) =>
       [draftId, reviewedBy]
     );
 
-    const citation = {
-      items: draft.citations,
-      pageStart: draft.source_page_start,
-      pageEnd: draft.source_page_end,
-      confidence: draft.confidence
-    };
-
     const chunkResult = await client.query(
-      `insert into public.knowledge_chunks
+      `with ordered_chunks as (
+         select
+           rdc.*,
+           row_number() over (
+             order by rdc.page_number, rdc.chunk_index
+           ) - 1 as knowledge_chunk_index
+         from public.raw_document_chunks rdc
+         where rdc.document_id = $1
+       )
+       insert into public.knowledge_chunks
         (document_id, draft_id, chunk_index, title, content, citation, approved_by)
-       values ($1, $2, 0, $3, $4, $5::jsonb, $6)
+       select
+         $1,
+         $2,
+         knowledge_chunk_index,
+         $3,
+         markdown,
+         jsonb_build_object(
+           'items', jsonb_build_array(page_number),
+           'pageStart', page_number,
+           'pageEnd', page_number,
+           'originalChunkIndex', chunk_index,
+           'parser', parser_name,
+           'confidence', $4::numeric
+         ),
+         $5
+       from ordered_chunks
        on conflict (draft_id, chunk_index)
        do update set
          title = excluded.title,
          content = excluded.content,
          citation = excluded.citation,
          approved_by = excluded.approved_by
-       returning *`,
+       returning id`,
       [
         draft.document_id,
         draftId,
         draft.title,
-        draft.summary,
-        JSON.stringify(citation),
+        draft.confidence,
         reviewedBy
       ]
     );
+    if (!chunkResult.rowCount) {
+      const error = new Error(
+        "Tài liệu chưa có nội dung đầy đủ đã parse nên không thể phát hành."
+      );
+      error.status = 422;
+      throw error;
+    }
 
     await client.query(
       "update public.documents set status = 'published' where id = $1",
       [draft.document_id]
     );
     await client.query("commit");
+    invalidateKnowledgeCaches();
 
     response.json({
       draft: approvedResult.rows[0],
-      knowledgeChunk: chunkResult.rows[0]
+      knowledgeChunkCount: chunkResult.rowCount
     });
   } catch (error) {
     await client.query("rollback");
@@ -981,58 +1458,102 @@ app.post("/api/knowledge/search", asyncRoute(async (request, response) => {
   response.json({
     results,
     needsLlmSynthesis: isDifficultQuestion(question) && results.length > 0,
-    grounded: results.length > 0
+    grounded: results.length > 0,
+    retrieval: results.searchMeta
   });
 }));
 
-app.post("/api/chat", asyncRoute(async (request, response) => {
+app.post("/api/chat", limitChat, asyncRoute(async (request, response) => {
+  const requestStarted = performance.now();
   const question = requireText(request.body.question, "question", 2_000);
-  const chunks = await searchApprovedKnowledge(question, 5);
+  const chatCacheKey = normalizeCacheKey(question);
+  const cachedAnswer = getCached(chatCache, chatCacheKey, chatCacheTtlMs);
+  if (cachedAnswer) {
+    return response.json({
+      ...cachedAnswer,
+      cache: { answerHit: true, searchHit: true },
+      timing: {
+        retrievalMs: 0,
+        llmMs: 0,
+        totalMs: Math.round((performance.now() - requestStarted) * 100) / 100
+      }
+    });
+  }
+
+  const chunks = await searchApprovedKnowledge(question, 20);
+  const retrievalMeta = chunks.searchMeta || {};
 
   if (!chunks.length) {
-    return response.json({
+    const payload = {
       answer:
         "Mình chưa tìm thấy nội dung đã được giảng viên duyệt phù hợp với câu hỏi này. " +
         "Bạn hãy hỏi cụ thể hơn hoặc đề nghị giảng viên phát hành thêm tài liệu.",
       grounded: false,
       mode: "no-match",
-      sources: []
-    });
+      sources: [],
+      retrieval: retrievalMeta,
+      cache: { answerHit: false, searchHit: Boolean(retrievalMeta.cacheHit) },
+      timing: {
+        retrievalMs: retrievalMeta.retrievalMs || 0,
+        llmMs: 0,
+        totalMs: Math.round((performance.now() - requestStarted) * 100) / 100
+      }
+    };
+    setCached(chatCache, chatCacheKey, payload);
+    return response.json(payload);
   }
 
-  let answer = chunks[0].content;
-  let selectedChunks = [chunks[0]];
-  let confidence = Number(chunks[0].citation?.confidence || 1);
-  let mode = "database";
+  let answer;
+  let selectedChunks;
+  let confidence;
+  let mode;
   let warning = null;
+  let llm = null;
+  const llmStarted = performance.now();
 
-  if (isDifficultQuestion(question)) {
-    try {
-      const synthesis = await synthesizeGroundedAnswer(question, chunks);
-      answer = synthesis.answer;
-      selectedChunks = synthesis.usedSources.map((number) => chunks[number - 1]);
-      confidence = synthesis.confidence;
-      mode = "database+llm";
-    } catch (error) {
-      console.warn("Gemini synthesis failed, returning approved database content:", error.message);
-      warning = "LLM tổng hợp tạm thời không khả dụng; đang trả nội dung đã duyệt gần nhất.";
-    }
+  try {
+    const synthesis = await synthesizeGroundedAnswer(question, chunks);
+    answer = synthesis.answer;
+    selectedChunks = synthesis.usedSources.map((number) => chunks[number - 1]);
+    confidence = synthesis.confidence;
+    mode = "database+llm";
+    llm = synthesis.llm;
+  } catch (error) {
+    console.warn("LLM synthesis failed, returning approved database excerpts:", error.message);
+    selectedChunks = chunks.slice(0, 2);
+    answer = selectedChunks
+      .map((chunk) => chunk.content)
+      .join("\n\n")
+      .slice(0, 4_000);
+    confidence = 0;
+    mode = "database-extract";
+    warning = "LLM tổng hợp tạm thời không khả dụng; đang trả đoạn trích nguồn gần nhất.";
   }
 
-  response.json({
+  const payload = {
     answer,
     grounded: true,
     mode,
     confidence,
     warning,
+    llm,
     sources: selectedChunks.map((chunk) => ({
       documentId: chunk.document_id,
       fileName: chunk.file_name,
       title: chunk.title,
       pages: Array.isArray(chunk.citation?.items) ? chunk.citation.items : [],
       approvedBy: chunk.approved_by || null
-    }))
-  });
+    })),
+    retrieval: retrievalMeta,
+    cache: { answerHit: false, searchHit: Boolean(retrievalMeta.cacheHit) },
+    timing: {
+      retrievalMs: retrievalMeta.retrievalMs || 0,
+      llmMs: Math.round((performance.now() - llmStarted) * 100) / 100,
+      totalMs: Math.round((performance.now() - requestStarted) * 100) / 100
+    }
+  };
+  setCached(chatCache, chatCacheKey, payload);
+  response.json(payload);
 }));
 
 app.get("/api/documents/:documentId", asyncRoute(async (request, response) => {
@@ -1088,11 +1609,13 @@ app.use(express.static(__dirname, {
 }));
 
 app.use((error, _request, response, _next) => {
+  recordDatabaseFailure(error);
   const status = Number(error.status || 500);
   if (status >= 500) console.error(error);
   const safeUpstreamError =
     [502, 503, 504].includes(status) &&
-    /Gemini|AI|JSON|title|summary|citation|PyMuPDF|parser|PDF/i.test(error.message || "");
+    /OpenRouter|Nemotron|Gemini|LLM|AI|JSON|title|summary|citation|PyMuPDF|parser|PDF|Supabase|connection/i
+      .test(error.message || "");
   response.status(status).json({
     error:
       status >= 500 && !safeUpstreamError

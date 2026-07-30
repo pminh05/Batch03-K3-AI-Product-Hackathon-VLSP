@@ -30,7 +30,11 @@ async function migrate() {
     throw new Error("Thiếu DATABASE_URL trong codebase/.env");
   }
   const sql = fs.readFileSync(path.join(__dirname, "db", "schema.sql"), "utf8");
-  for (let attempt = 1; attempt <= 4; attempt += 1) {
+  const maxAttempts = Math.min(
+    3,
+    Math.max(1, Number(process.env.DB_MIGRATION_MAX_ATTEMPTS || 2))
+  );
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
     const pool = new Pool({
       connectionString: process.env.DATABASE_URL,
       ssl: process.env.DB_SSL === "false" ? false : { rejectUnauthorized: false },
@@ -41,9 +45,10 @@ async function migrate() {
       console.log("Database migration completed.");
       return;
     } catch (error) {
-      if (!isRetryableConnectionError(error) || attempt === 4) throw error;
+      if (!isRetryableConnectionError(error) || attempt === maxAttempts) throw error;
       console.warn(
-        `Kết nối Supabase thất bại (${error.code || error.message}), thử lại ${attempt}/4...`
+        `Kết nối Supabase thất bại (${error.code || error.message}), ` +
+        `thử lại ${attempt}/${maxAttempts}...`
       );
       await wait(attempt * 1_000);
     } finally {
