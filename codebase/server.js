@@ -367,6 +367,27 @@ process.on("SIGINT", () => shutdown("SIGINT"));
 process.on("SIGTERM", () => shutdown("SIGTERM"));
 
 start().catch((error) => {
-  console.error("Không thể khởi động server:", error);
+  if (error.code === "ENOTFOUND" && /db\..+\.supabase\.co/i.test(error.hostname || "")) {
+    console.error(
+      [
+        `Không thể phân giải Direct connection host: ${error.hostname}`,
+        "Direct connection của Supabase thường chỉ có IPv6.",
+        "Nếu máy/mạng đang dùng IPv4, vào Supabase Dashboard → Connect",
+        "→ Session pooler và copy connection string cổng 5432 vào DATABASE_URL.",
+        "Lưu ý user của pooler có dạng postgres.<PROJECT_REF>, không phải postgres."
+      ].join("\n")
+    );
+  } else if (error.code === "28P01") {
+    console.error(
+      [
+        "Supabase từ chối đăng nhập: database password không chính xác.",
+        "Hãy dùng DATABASE PASSWORD, không dùng mật khẩu tài khoản, anon key hay service_role key.",
+        "Nếu không nhớ: Supabase Dashboard → Database → Settings → Reset database password.",
+        "Sau khi reset, cập nhật DATABASE_URL trong .env và đợi vài phút trước khi chạy lại."
+      ].join("\n")
+    );
+  } else {
+    console.error("Không thể khởi động server:", error);
+  }
   process.exit(1);
 });
